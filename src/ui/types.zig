@@ -364,7 +364,8 @@ pub const Style = struct {
     /// it was at its end: logs, chats, terminals.
     follow_end: bool = false,
     /// Its texts (and its children's) can be selected with the pointer and
-    /// copied, as a terminal's or a page's (`selection.zig`).
+    /// copied, as a terminal's or a page's (`selection.zig`). A text that
+    /// shows in part is copied whole; one scrolled out of view is not.
     selectable: bool = false,
     /// A single press on it moves the window, as a title bar's does (a
     /// tab strip's empty space).

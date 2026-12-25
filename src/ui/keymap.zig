@@ -57,7 +57,9 @@ fn ringPush(k: *@import("input.zig").KeyState, s: []const u8) void {
 
 /// Keeps `s` for putting back; joined to the last kill when `join` (the
 /// command before was a kill too: C-k C-k), before it when `back` (C-w C-w).
+/// A password field keeps nothing.
 pub fn keep(e: *EditState, s: []const u8, join: bool, back: bool) void {
+    if (e.undo.secret) return;
     const k = &e.keys;
     if (join and k.ring_count > 0) {
         var buf: [256]u8 = undefined;

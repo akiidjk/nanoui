@@ -9,13 +9,16 @@
 //! An app that shows large pictures asks for more (`Limits`): the atlas then
 //! doubles when what one frame shows doesn't fit, so only what's on screen costs
 //! memory, on every renderer.
+//! A GIF in view plays, its frames written over one another (`images_anim.zig`).
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const gpu = @import("gpu.zig");
 const decode = @import("images_decode.zig");
+const wiping = @import("wiping.zig").wiping;
 const room = @import("images_room.zig");
 const svg_cache = @import("images_svg.zig");
+const anim = @import("images_anim.zig");
 
 const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios);
 const AppleGlyph = if (portable) void else @import("color_glyph_mac.zig").Raster;
@@ -49,8 +52,9 @@ pub const Decoded = struct {
         return .{ .bgra = d.bgra, .width = d.w, .height = d.h };
     }
 
+    /// Wipes it first: it may be private.
     pub fn deinit(d: Decoded, gpa: std.mem.Allocator) void {
-        gpa.free(d.bgra);
+        wiping(&gpa).free(d.bgra);
     }
 };
 
@@ -119,10 +123,12 @@ pub const KeptEntry = struct {
     last_shown: u64,
     /// Where it is: x, y, width, height in pixels.
     at: [4]u32 = .{ 0, 0, 0, 0 },
+    /// Which frame of a GIF is there (`images_anim.zig`); 0: the first, as packed.
+    step: u64 = 0,
 };
 
 /// A picture instance this paint pushed: given its place when the paint ends.
-const Drawn = struct { index: u32, sk: SizedKey, part: [4]f32, shown: bool };
+pub const Drawn = struct { index: u32, sk: SizedKey, src: Source, part: [4]f32, shown: bool };
 /// A picture this paint draws that the atlas lacks.
 const Pending = struct { sk: SizedKey, src: Source, shown: bool };
 
@@ -180,9 +186,23 @@ pub const Images = struct {
     reset_during_frame: bool = false,
     decodes_left: u32 = 8,
     wants_frame: bool = false,
+    anims: anim.State = .{},
+    /// The time GIFs play by (`frame.zig` sets it); null: they stand still.
+    clock: ?f64 = null,
+    /// Seconds until a GIF this paint shows in view goes on.
+    next_in: ?f32 = null,
+    /// Rows of `pixels` written this paint, over the atlas of generation `fresh_from`.
+    fresh: [2]u32 = .{ 0, 0 },
+    fresh_from: u64 = 0,
+
+    /// Where pixels come from, and go back to wiped.
+    pub fn pixelGpa(im: *const Images) std.mem.Allocator {
+        return wiping(&im.gpa);
+    }
 
     pub fn deinit(im: *Images) void {
-        if (im.pixels.len > 0) im.gpa.free(im.pixels);
+        im.pixelGpa().free(im.pixels);
+        im.anims.deinit(im.pixelGpa());
         im.headers.deinit(im.gpa);
         im.entries.deinit(im.gpa);
         im.shelves.deinit(im.gpa);
@@ -190,13 +210,13 @@ pub const Images = struct {
         im.pending.deinit(im.gpa);
         im.svgs.deinit(im.gpa);
         im.svg_by_base.deinit(im.gpa);
-        im.svg_scratch.deinit(im.gpa);
+        im.svg_scratch.deinit(im.pixelGpa());
         im.trimDecoded();
         im.decoded.deinit(im.gpa);
     }
 
     pub fn trimDecoded(im: *Images) void {
-        for (im.decoded.values()) |d| if (d) |x| im.gpa.free(x.bgra);
+        for (im.decoded.values()) |d| if (d) |x| x.deinit(im.gpa);
         im.decoded.clearRetainingCapacity();
         im.kept_bytes = 0;
     }
@@ -206,6 +226,9 @@ pub const Images = struct {
         im.frame +%= 1;
         im.decodes_left = 8;
         im.wants_frame = false;
+        im.next_in = null;
+        im.fresh = .{ 0, 0 };
+        im.fresh_from = im.generation;
         im.skipped = false;
         im.refused = false;
         // Stuck stays so for the frame's paint again: that paint has no more room.
@@ -236,15 +259,15 @@ pub const Images = struct {
         const d: ?Decoded = switch (src) {
             .apple_glyph => |r| if (!portable) blk: {
                 if (@max(r.width, r.height) > sk.side) break :blk null;
-                const bgra = r.draw(im.gpa) catch break :blk null;
+                const bgra = r.draw(im.pixelGpa()) catch break :blk null;
                 break :blk .{ .width = r.width, .height = r.height, .w = r.width, .h = r.height, .bgra = bgra };
             } else null,
-            .encoded => |bytes| if (im.svgs.get(sk.key)) |spec| svg_cache.drawSvg(im.gpa, &im.svg_scratch, bytes, spec) catch null else decode.load(im.gpa, bytes, sk.side) catch null,
+            .encoded => |bytes| if (im.svgs.get(sk.key)) |spec| svg_cache.drawSvg(im.pixelGpa(), &im.svg_scratch, bytes, spec) catch null else decode.load(im.gpa, bytes, sk.side) catch null,
             .pixels => |p| if (decode.pixelsOk(p)) decode.loadPixels(im.gpa, p, sk.side) catch null else null,
         };
         if (d) |x| im.kept_bytes += x.bgra.len;
         im.decoded.put(im.gpa, sk, d) catch {
-            if (d) |x| im.gpa.free(x.bgra);
+            if (d) |x| x.deinit(im.gpa);
             return null;
         };
         // Over budget: the oldest go (not this one); they decode again if
@@ -255,7 +278,7 @@ pub const Images = struct {
                 // What's in the atlas stays there; only packing it again
                 // would need it decoded again.
                 im.kept_bytes -= x.bgra.len;
-                im.gpa.free(x.bgra);
+                x.deinit(im.gpa);
                 im.decoded.orderedRemoveAt(i);
             } else i += 1;
         }
@@ -277,7 +300,33 @@ pub const Images = struct {
 
     /// The atlas as the CPU renderer reads it.
     pub fn pictures(im: *const Images) @import("raster.zig").Pictures {
-        return .{ .pixels = im.pixels, .size = if (im.pixels.len > 0) im.side else 0 };
+        return .{ .pixels = im.pixels, .size = if (im.pixels.len > 0) im.side else 0, .fresh = im.fresh, .fresh_from = im.fresh_from };
+    }
+
+    /// Wipes every picture (`ui.forgetPictures`), at any time but in the
+    /// middle of a paint: one drawn again is made again from its source. The
+    /// GPU's copy of `pixels` goes when that is copied again.
+    pub fn forget(im: *Images) void {
+        im.anims.deinit(im.pixelGpa());
+        im.anims = .{};
+        im.trimDecoded();
+        im.svg_scratch.deinit(im.pixelGpa());
+        im.svg_scratch = .{};
+        if (im.sink) |sk| {
+            if (im.generation > 0) {
+                if (sk.reuse) |reuse| reuse(sk.ctx);
+                const blank: [128 * 128 * 4]u8 = @splat(0);
+                var y: u32 = 0;
+                while (y < im.side) : (y += 128) {
+                    var x: u32 = 0;
+                    while (x < im.side) : (x += 128) sk.upload(sk.ctx, x, y, @min(128, im.side - x), @min(128, im.side - y), &blank, im.side);
+                }
+            }
+        } else {
+            std.crypto.secureZero(u8, im.pixels);
+            im.dirty = .{ 0, im.side };
+        }
+        im.invalidateAtlas();
     }
 
     pub fn invalidateAtlas(im: *Images) void {
@@ -313,7 +362,7 @@ pub const Images = struct {
             ke.last_frame = im.frame;
             if (shown) ke.last_shown = im.frame;
             // Untracked, it must not move this paint.
-            im.drawn.append(im.gpa, .{ .index = @intCast(index), .sk = sk, .part = part, .shown = shown }) catch {
+            im.drawn.append(im.gpa, .{ .index = @intCast(index), .sk = sk, .src = src, .part = part, .shown = shown }) catch {
                 ke.last_shown = im.frame;
             };
             return e;
@@ -323,7 +372,7 @@ pub const Images = struct {
             p.shown = p.shown or shown;
             break;
         } else im.pending.append(im.gpa, .{ .sk = sk, .src = src, .shown = shown }) catch return null;
-        im.drawn.append(im.gpa, .{ .index = @intCast(index), .sk = sk, .part = part, .shown = shown }) catch return null;
+        im.drawn.append(im.gpa, .{ .index = @intCast(index), .sk = sk, .src = src, .part = part, .shown = shown }) catch return null;
         return .{ .uv = .{ 0, 0, 0, 0 }, .width = 0, .height = 0 };
     }
 
@@ -340,12 +389,16 @@ pub const Images = struct {
         if (!im.reset_during_frame or im.moved_before) for (im.pending.items) |p| if (!p.shown) {
             _ = im.add(p.sk, p.src, .optional);
         };
+        anim.update(im);
         var missing_in_view = false;
         for (im.drawn.items) |d| {
             if (d.index >= out.len or out[d.index].kind != gpu.Kind.image) continue;
             const inst = &out[d.index];
             if (im.entries.get(d.sk)) |ke| if (ke.entry) |e| {
                 inst.uv = partOf(e.uv, d.part);
+                // Free on a picture. The renderers that draw again only what
+                // changed compare instances: a new frame is another one.
+                inst.border_width = @floatFromInt(ke.step % (1 << 24));
                 continue;
             };
             inst.rect[2] = 0;
@@ -443,20 +496,29 @@ pub const Images = struct {
         }
         const x = at[0];
         const y = at[1];
-        if (im.sink) |sk| {
-            sk.upload(sk.ctx, x, y, d.w, d.h, d.bgra, im.side);
-        } else for (0..d.h) |row| {
-            const src = d.bgra[row * d.w * 4 ..][0 .. d.w * 4];
-            @memcpy(im.pixels[((y + row) * im.side + x) * 4 ..][0 .. d.w * 4], src);
-        }
-        im.generation +%= 1;
-        im.dirty = if (im.dirty) |r| .{ @min(r[0], y), @max(r[1], y + d.h) } else .{ y, y + d.h };
+        im.write(d.bgra, .{ x, y, d.w, d.h }, false);
         const s: f32 = @floatFromInt(im.side);
         return .{
             .uv = .{ @as(f32, @floatFromInt(x)) / s, @as(f32, @floatFromInt(y)) / s, @as(f32, @floatFromInt(x + d.w)) / s, @as(f32, @floatFromInt(y + d.h)) / s },
             .width = d.width,
             .height = d.height,
         };
+    }
+
+    /// Puts pixels in the atlas at x, y, width, height: `over` others that
+    /// frames in flight may still draw.
+    pub fn write(im: *Images, bgra: []const u8, at: [4]u32, over: bool) void {
+        const x, const y, const w, const h = at;
+        if (im.sink) |sk| {
+            if (over) if (sk.reuse) |reuse| reuse(sk.ctx);
+            sk.upload(sk.ctx, x, y, w, h, bgra, im.side);
+        } else for (0..h) |row| {
+            const src = bgra[row * w * 4 ..][0 .. w * 4];
+            @memcpy(im.pixels[((y + row) * im.side + x) * 4 ..][0 .. w * 4], src);
+        }
+        im.generation +%= 1;
+        im.dirty = if (im.dirty) |r| .{ @min(r[0], y), @max(r[1], y + h) } else .{ y, y + h };
+        im.fresh = if (im.fresh[1] > 0) .{ @min(im.fresh[0], y), @max(im.fresh[1], y + h) } else .{ y, y + h };
     }
 
     pub fn empty(im: *Images) void {

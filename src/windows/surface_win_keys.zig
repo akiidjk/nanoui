@@ -164,7 +164,7 @@ pub fn keyWithMods(self: *Surface, vk: u32, repeat: bool) bool {
         in.repeat = repeat;
         if (ctrl and self.ctx.focused_text != null and editShortcut(self, base)) return true;
         // Offer rich paste to the view before using a text alternative.
-        const target = if (self.ctx.focused_text) |f| f.id else null;
+        const target = fieldId(self);
         self.ctx.shortcut_taken = false;
         in.shortcut = sc;
         // Restored, not cleared: building the view can pump messages (the
@@ -176,7 +176,7 @@ pub fn keyWithMods(self: *Surface, vk: u32, repeat: bool) bool {
         in.shortcut = null;
         in.repeat = false;
         if (self.ctx.shortcut_taken) return true;
-        if (ctrl and !alt and base == 'v') return paste(self, target orelse return false);
+        if (ctrl and !alt and base == 'v') return paste(self, target);
     }
     if (key) |k| {
         in.key = k;
@@ -188,16 +188,29 @@ pub fn keyWithMods(self: *Surface, vk: u32, repeat: bool) bool {
     return false;
 }
 
-fn paste(self: *Surface, target: u64) bool {
-    if (self.in_frame or self.ctx.focus != target) return true;
+fn fieldId(self: *const Surface) ?u64 {
+    return if (self.ctx.focused_text) |f| f.id else null;
+}
+
+/// Text goes into the field `target`. Without any, the view is asked again,
+/// about images and files (`Context.pasteImage`), field or not.
+fn paste(self: *Surface, target: ?u64) bool {
+    if (self.in_frame or !std.meta.eql(fieldId(self), target)) return true;
     const win = self.window;
     const hwnd = win.hwnd orelse return false;
     const gpa = self.gpa;
-    const text = (@import("clipboard.zig").readText(gpa) catch return true) orelse return false;
-    defer gpa.free(text);
+    const pasted = @import("clipboard.zig").readText(gpa) catch return true;
+    defer if (pasted) |text| gpa.free(text);
     // Delayed rendering can pump messages, close the window or move focus.
     if (window.of(hwnd) != win) return true;
-    if (self.ctx.focus != target or self.ctx.focused_text == null or text.len == 0) return true;
+    if (!std.meta.eql(fieldId(self), target)) return true;
+    const text: []u8 = pasted orelse &.{};
+    if (text.len == 0) {
+        self.ctx.input.paste_no_text = true;
+        self.frame();
+        return true;
+    }
+    if (self.ctx.focus != target orelse return false) return true;
     self.ctx.paste_op = true;
     const insert = @import("../ui/clipboard.zig").normalizePaste(text, self.ctx.focused_multiline);
     return sendEdit(self, .{ .insert = insert });

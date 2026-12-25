@@ -8,6 +8,7 @@ const build_options = @import("build_options");
 const png_decode = @import("png_decode.zig");
 const jpeg_decode = @import("jpeg_decode.zig");
 const gif_decode = @import("gif_decode.zig");
+const wiping = @import("wiping.zig").wiping;
 const images = @import("images.zig");
 const Info = images.Info;
 const Decoded = images.Decoded;
@@ -64,8 +65,10 @@ const Raw = struct { width: u32, height: u32, bgra: []u8 };
 /// and no larger than `side` pixels on its longer side. Safe on any thread
 /// (`ui.decodeImage`): ImageIO and CoreGraphics objects are made per call and
 /// the portable decoders keep no state. `gpa` is used from the calling thread.
-/// Bytes that are no picture, and one over 64 megapixels, are errors.
-pub fn load(gpa: std.mem.Allocator, bytes: []const u8, side: u32) !Decoded {
+/// Bytes that are no picture, and one over 64 megapixels, are errors. What it
+/// needed on the way is wiped, as `Decoded.deinit` wipes the picture.
+pub fn load(caller: std.mem.Allocator, bytes: []const u8, side: u32) !Decoded {
+    const gpa = wiping(&caller);
     if (!portable) {
         const f = try imageio.decodeFit(gpa, bytes, side);
         return .{ .width = f.width, .height = f.height, .w = f.w, .h = f.h, .bgra = f.bgra };
@@ -90,7 +93,8 @@ pub fn pixelsOk(p: Source.Pixels) bool {
 }
 
 /// Copies rows apart from their stride, then scales to the requested side.
-pub fn loadPixels(gpa: std.mem.Allocator, p: Source.Pixels, side: u32) !Decoded {
+pub fn loadPixels(caller: std.mem.Allocator, p: Source.Pixels, side: u32) !Decoded {
+    const gpa = wiping(&caller);
     const w: usize = p.width;
     const h: usize = p.height;
     const stride: usize = if (p.stride == 0) w * 4 else p.stride;
@@ -132,7 +136,13 @@ pub fn fit(gpa: std.mem.Allocator, bgra: []u8, w: u32, h: u32, limit: u32) !Scal
     if (longest <= limit) return .{ .w = w, .h = h, .bgra = bgra };
     const nw: u32 = @intCast(@max(1, @as(u64, w) * limit / longest));
     const nh: u32 = @intCast(@max(1, @as(u64, h) * limit / longest));
-    const out = try gpa.alloc(u8, nw * nh * 4);
+    const out = try gpa.alloc(u8, @as(usize, nw) * nh * 4);
+    scale(out, nw, nh, bgra, w, h);
+    return .{ .w = nw, .h = nh, .bgra = out };
+}
+
+/// `bgra` (`w` × `h`) at `nw` × `nh`, into `out`.
+pub fn scale(out: []u8, nw: usize, nh: usize, bgra: []const u8, w: usize, h: usize) void {
     for (0..nh) |y| {
         const sy0 = y * h / nh;
         const sy1 = @max(sy0 + 1, (y + 1) * h / nh);
@@ -148,7 +158,6 @@ pub fn fit(gpa: std.mem.Allocator, bgra: []u8, w: u32, h: u32, limit: u32) !Scal
             for (0..4) |k| out[(y * nw + x) * 4 + k] = @intCast(acc[k] / n);
         }
     }
-    return .{ .w = nw, .h = nh, .bgra = out };
 }
 
 test "a picture too big is averaged down to the longest side" {

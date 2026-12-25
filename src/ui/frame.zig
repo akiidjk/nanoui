@@ -12,7 +12,9 @@ const Theme = @import("theme.zig").Theme;
 const Context = @import("context.zig").Context;
 const View = @import("ui.zig").View;
 const now = @import("clock.zig").now;
+const gif_early = @import("images_anim.zig").early;
 const retain = @import("retain.zig");
+const virtual_list = @import("virtual_list.zig");
 
 pub const Result = struct {
     /// The box under a still pointer changed: another frame should follow.
@@ -27,6 +29,9 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     theme.font = theme.font orelse view.font_defaults.proportional;
     theme.mono_font = theme.mono_font orelse view.font_defaults.monospace;
     defer if (view.after_frame) |after| after(view.ptr, c);
+    if (c.gif_due) |due| if (time + gif_early >= due) {
+        c.retain.scroll_delta = false;
+    };
     if (retain.shift(c, instances, size, scale, theme)) {
         c.stats.retained = true;
         c.stats.build_ms = 0;
@@ -66,8 +71,85 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     const original_focus = c.focus;
     const a11y_target = c.input.a11y_press;
     c.begin();
+    var passes = build(c, view, theme, original_focus, a11y_target);
+
+    // Copy with no field's selection to take: the page's selection.
+    if (c.copy_requested and !c.copy_done and c.selection.text.items.len > 0) c.clipboard.write(c.clipboard.ctx, c.selection.text.items);
+
+    const t1 = now();
+    c.scroll_moved.clearRetainingCapacity();
+    place(c);
+    // Rows of a height only layout knows may leave a part of their list's
+    // view empty: built again, with those heights, before anyone sees it.
+    var settles: u32 = 0;
+    while (virtual_list.settle(c)) : (settles += 1) {
+        if (settles == 4) {
+            c.animating = true;
+            break;
+        }
+        c.theme = theme;
+        c.rebuild();
+        passes += build(c, view, theme, original_focus, a11y_target);
+        place(c);
+    }
+    if (c.pixel_snap) layout.snapToPixels(c);
+    std.mem.swap(@TypeOf(c.rects), &c.prev_rects, &c.rects);
+    c.rects.clearRetainingCapacity();
+    const has_cap = blk: {
+        c.rects.ensureTotalCapacity(c.gpa, @intCast(c.nodes.items.len)) catch break :blk false;
+        break :blk true;
+    };
+    for (c.nodes.items) |*n| {
+        if (n.layout_dependent) {
+            const previous = c.prev_rects.get(n.id);
+            if (previous == null or previous.?.w != n.rect.w or previous.?.h != n.rect.h) c.animating = true;
+        }
+        if (has_cap) c.rects.putAssumeCapacity(n.id, n.rect) else c.rects.put(c.gpa, n.id, n.rect) catch {};
+    }
+    for (c.stage_nodes[0..c.stage_count], 0..) |nidx, si| {
+        if (nidx < c.nodes.items.len) c.stage_rects[si] = c.nodes.items[nidx].rect;
+    }
+    const t2 = now();
+    ts.images.reset_during_frame = false;
+    ts.images.clock = if (c.reduce_motion or c.reduced_motion) null else time;
+    selection.beginPaint(c);
+    paint.paint(c, instances);
+    c.work.paints += 1;
+    if (ts.atlas.reset_during_frame or ts.images.reset_during_frame) {
+        // An atlas filled up and was reset: earlier sprites are stale.
+        c.next_hits.clearRetainingCapacity();
+        selection.beginPaint(c);
+        paint.paint(c, instances);
+        c.work.paints += 1;
+    }
+    selection.afterPaint(c);
+    const t3 = now();
+    c.stats = .{
+        .build_ms = (t1 - t0) * 1000,
+        .layout_ms = (t2 - t1) * 1000,
+        .paint_ms = (t3 - t2) * 1000,
+        .passes = passes,
+        .nodes = c.nodes.items.len,
+        .instances = instances.items.len,
+    };
+    const hot_before = c.hot;
+    c.commitHits();
+    c.finish();
+    // A nested burst may outlive the build-pass budget: wake another frame.
+    if (c.input.pendingKeys()) c.animating = true;
+    c.frame_in_hidden = c.frame_in;
+    c.gif_due = if (ts.images.next_in) |wait| time + wait else null;
+    if (ts.images.next_in) |wait| c.frameIn(wait);
+    c.stats.retained = false;
+    retain.store(c, instances, theme);
+    return .{ .hot_changed = c.hot != hot_before };
+}
+
+/// Builds the view, again while interactions change state. The number of builds.
+fn build(c: *Context, view: View, theme: Theme, original_focus: u64, a11y_target: u64) u32 {
     var passes: u32 = 0;
     while (true) : (passes += 1) {
+        c.retain.lists.clearRetainingCapacity();
         view.build(view.ptr, c);
         c.work.builds += 1;
         @import("tooltip.zig").flush(c);
@@ -102,60 +184,12 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
             c.node(0).style.background = c.theme.background.alpha(c.root_alpha);
         }
     }
+    return passes + 1;
+}
 
-    // Copy with no field's selection to take: the page's selection.
-    if (c.copy_requested and !c.copy_done and c.selection.text.items.len > 0) c.clipboard.write(c.clipboard.ctx, c.selection.text.items);
-
-    const t1 = now();
-    c.scroll_moved.clearRetainingCapacity();
-    _ = layout.measure(c, 0, size.w);
-    layout.arrange(c, 0, .{ .w = size.w, .h = size.h });
-    if (c.pixel_snap) layout.snapToPixels(c);
+/// Lays the whole tree out.
+fn place(c: *Context) void {
+    _ = layout.measure(c, 0, c.size.w);
+    layout.arrange(c, 0, .{ .w = c.size.w, .h = c.size.h });
     c.work.layouts += 1;
-    std.mem.swap(@TypeOf(c.rects), &c.prev_rects, &c.rects);
-    c.rects.clearRetainingCapacity();
-    const has_cap = blk: {
-        c.rects.ensureTotalCapacity(c.gpa, @intCast(c.nodes.items.len)) catch break :blk false;
-        break :blk true;
-    };
-    for (c.nodes.items) |*n| {
-        if (n.layout_dependent) {
-            const previous = c.prev_rects.get(n.id);
-            if (previous == null or previous.?.w != n.rect.w or previous.?.h != n.rect.h) c.animating = true;
-        }
-        if (has_cap) c.rects.putAssumeCapacity(n.id, n.rect) else c.rects.put(c.gpa, n.id, n.rect) catch {};
-    }
-    for (c.stage_nodes[0..c.stage_count], 0..) |nidx, si| {
-        if (nidx < c.nodes.items.len) c.stage_rects[si] = c.nodes.items[nidx].rect;
-    }
-    const t2 = now();
-    ts.images.reset_during_frame = false;
-    selection.beginPaint(c);
-    paint.paint(c, instances);
-    c.work.paints += 1;
-    if (ts.atlas.reset_during_frame or ts.images.reset_during_frame) {
-        // An atlas filled up and was reset: earlier sprites are stale.
-        c.next_hits.clearRetainingCapacity();
-        selection.beginPaint(c);
-        paint.paint(c, instances);
-        c.work.paints += 1;
-    }
-    selection.afterPaint(c);
-    const t3 = now();
-    c.stats = .{
-        .build_ms = (t1 - t0) * 1000,
-        .layout_ms = (t2 - t1) * 1000,
-        .paint_ms = (t3 - t2) * 1000,
-        .passes = passes + 1,
-        .nodes = c.nodes.items.len,
-        .instances = instances.items.len,
-    };
-    const hot_before = c.hot;
-    c.commitHits();
-    c.finish();
-    // A nested burst may outlive the build-pass budget: wake another frame.
-    if (c.input.pendingKeys()) c.animating = true;
-    c.stats.retained = false;
-    retain.store(c, instances, theme);
-    return .{ .hot_changed = c.hot != hot_before };
 }

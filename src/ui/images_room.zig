@@ -204,7 +204,7 @@ fn grow(im: *Images, w: u32, h: u32) bool {
     while (next < limit and (next < @max(w, h) or next == im.side)) next *= 2;
     next = @min(next, limit);
     if (next <= im.side) return false;
-    if (im.pixels.len > 0) im.gpa.free(im.pixels);
+    im.pixelGpa().free(im.pixels);
     im.pixels = &.{};
     im.side = next;
     repack(im, .stale);
@@ -243,6 +243,7 @@ fn repack(im: *Images, ev: Evict) void {
         var ke = l.ke;
         ke.entry = im.pack(d, at) catch continue;
         ke.at = .{ at[0], at[1], d.w, d.h };
+        ke.step = 0;
         im.entries.put(im.gpa, l.sk, ke) catch continue;
     }
 }

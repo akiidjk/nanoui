@@ -323,7 +323,7 @@ pub const Surface = struct {
         self.in_frame = false;
         self.syncTextInput();
         if (self.options.cursor) self.cursor.sync(ctx);
-        self.next = next_frame.after(ctx.animating or r.hot_changed or self.pending, ctx.frame_in, ctx.time_driven, self.shown);
+        self.next = next_frame.after(ctx.animating or r.hot_changed or self.pending, if (self.shown) ctx.frame_in else ctx.frame_in_hidden, ctx.time_driven, self.shown);
         if (self.next == .later) self.next_at = now + self.next.later;
         // The next beat stays on the grid unless this frame missed one.
         if (now >= self.beat_at) self.beat_at = if (now - self.beat_at > loop.beat) now + loop.beat else self.beat_at + loop.beat;

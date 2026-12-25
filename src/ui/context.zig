@@ -219,6 +219,10 @@ pub const Context = struct {
     copy_requested: bool = false,
     /// The soonest a view asked for another frame (`frameIn`), seconds.
     frame_in: ?f32 = null,
+    /// The same without the GIFs' next frames: all that a window nobody sees is owed.
+    frame_in_hidden: ?f32 = null,
+    /// When (`time`) a GIF's next frame is due: a scroll builds it then.
+    gif_due: ?f64 = null,
     /// Delayed help requested during build, drawn over the completed view.
     tooltip: @import("tooltip.zig").Frame = .{},
     copy_done: bool = false,
@@ -526,6 +530,9 @@ pub const Context = struct {
     pub const a11yPress = hooks.a11yPress;
     pub const a11yRevealText = hooks.a11yRevealText;
     pub const shortcut = hooks.shortcut;
+    /// What a paste without text brought (`clipboard.zig`).
+    pub const pasteImage = @import("clipboard.zig").pasteImage;
+    pub const pasteFiles = @import("clipboard.zig").pasteFiles;
     /// The Edit menu's Undo and Redo for the view's own steps (`undo_offer.zig`).
     pub const offerUndo = @import("undo_offer.zig").offerUndo;
     pub const undoItem = @import("undo_offer.zig").undoItem;

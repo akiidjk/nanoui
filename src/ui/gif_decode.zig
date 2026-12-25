@@ -1,15 +1,16 @@
 //! GIF to pixels, where nanoui decodes images itself (Linux, Windows, Android,
 //! and `-Dportable`): the first frame of a GIF87a or GIF89a, composited on
 //! transparent at its offset in the logical screen. Global and local palettes,
-//! interlacing and the transparency index are honored; later frames and the
-//! background color are not (browsers ignore the background too). Out:
-//! premultiplied BGRA, as the renderers draw.
+//! interlacing and the transparency index are honored; the background color is
+//! not (browsers ignore it too). Later frames are `gif_anim.zig`'s, which reads
+//! them with what is here, on every platform. Out: premultiplied BGRA, as the
+//! renderers draw.
 //!
 //! Bytes come from arbitrary web servers. The dictionary and its stack have
 //! fixed sizes, every code is checked before use and decoding ends when the
-//! frame is full, so a file can't make this run past its data or the frame. A
-//! frame cut short or gone bad keeps the rows that were read. A first frame
-//! larger than the logical screen grows the picture, as browsers do.
+//! frame is full, or has had more codes than its pixels can need, so a file
+//! can't make this run past its data or the frame. A frame cut short or gone bad
+//! keeps the rows that were read. A first frame larger than the logical screen grows the picture, as browsers do.
 const std = @import("std");
 
 pub const Decoded = struct {
@@ -41,7 +42,7 @@ pub fn matches(bytes: []const u8) bool {
 /// Null if the headers are cut short before any size is known.
 pub fn size(bytes: []const u8) ?Size {
     const screen = readScreen(bytes) orelse return null;
-    const frame = firstFrame(bytes, screen) catch return if (screen.width > 0 and screen.height > 0) .{ .width = screen.width, .height = screen.height } else null;
+    const frame = nextFrame(bytes, screen, screen.next) catch return if (screen.width > 0 and screen.height > 0) .{ .width = screen.width, .height = screen.height } else null;
     const s = canvas(screen, frame);
     return if (s.width > 0 and s.height > 0) s else null;
 }
@@ -49,21 +50,21 @@ pub fn size(bytes: []const u8) ?Size {
 pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     if (!matches(bytes)) return error.NotGif;
     const screen = readScreen(bytes) orelse return error.Corrupt;
-    const frame = try firstFrame(bytes, screen);
+    const frame = try nextFrame(bytes, screen, screen.next);
     const c = canvas(screen, frame);
     if (c.width == 0 or c.height == 0) return error.Corrupt;
     if (@as(u64, c.width) * c.height > max_pixels) return error.TooLarge;
-    const min_size = bytes[frame.data];
-    if (min_size < 1 or min_size > 8) return error.Corrupt;
+    if (!codeSizeOk(bytes[frame.data])) return error.Corrupt;
 
     const out = try gpa.alloc(u8, @as(usize, c.width) * c.height * 4);
     errdefer gpa.free(out);
     @memset(out, 0);
-    drawFrame(bytes, frame, min_size, out, c.width);
+    var painter: Painter = .{ .bytes = bytes, .frame = frame, .out = out, .canvas = c };
+    _ = drawFrame(bytes, frame, &painter);
     return .{ .width = c.width, .height = c.height, .bgra = out };
 }
 
-const Screen = struct {
+pub const Screen = struct {
     width: u32,
     height: u32,
     /// Where the global palette starts and how many colors it has.
@@ -77,7 +78,7 @@ fn le16(b: []const u8) u32 {
     return std.mem.readInt(u16, b[0..2], .little);
 }
 
-fn readScreen(bytes: []const u8) ?Screen {
+pub fn readScreen(bytes: []const u8) ?Screen {
     if (!matches(bytes) or bytes.len < 13) return null;
     const flags = bytes[10];
     const colors: u32 = if (flags & 0x80 != 0) @as(u32, 2) << @intCast(flags & 7) else 0;
@@ -90,30 +91,41 @@ fn readScreen(bytes: []const u8) ?Screen {
     };
 }
 
-const Frame = struct {
+/// What becomes of a frame's box before the next one is drawn.
+pub const Disposal = enum { keep, background, previous };
+
+pub const Frame = struct {
     x: u32,
     y: u32,
     width: u32,
     height: u32,
     interlaced: bool,
     transparent: ?u8,
+    disposal: Disposal,
+    /// Hundredths of a second it is shown for, as the file says.
+    delay: u32,
+    /// The loop count, if it was read on the way here: 0 is forever.
+    loops: ?u16,
     palette_at: usize,
     colors: u32,
     /// The byte holding the LZW minimum code size.
     data: usize,
 };
 
-fn canvas(screen: Screen, frame: Frame) Size {
+pub fn canvas(screen: Screen, frame: Frame) Size {
     return .{
         .width = @max(screen.width, frame.x + frame.width),
         .height = @max(screen.height, frame.y + frame.height),
     };
 }
 
-/// Walks past extensions to the first image's descriptor.
-fn firstFrame(bytes: []const u8, screen: Screen) error{Corrupt}!Frame {
-    var at = screen.next;
+/// Walks past extensions from the block at `start` to an image's descriptor.
+pub fn nextFrame(bytes: []const u8, screen: Screen, start: usize) error{Corrupt}!Frame {
+    var at = @max(start, screen.next);
     var transparent: ?u8 = null;
+    var disposal: Disposal = .keep;
+    var delay: u32 = 0;
+    var loops: ?u16 = null;
     while (true) {
         if (at >= bytes.len) return error.Corrupt;
         const kind = bytes[at];
@@ -126,6 +138,18 @@ fn firstFrame(bytes: []const u8, screen: Screen) error{Corrupt}!Frame {
                 // A graphic control extension: its size, flags, a 2-byte delay, the index.
                 if (label == 0xF9 and at + 5 <= bytes.len and bytes[at] == 4) {
                     transparent = if (bytes[at + 1] & 1 != 0) bytes[at + 4] else null;
+                    delay = le16(bytes[at + 2 ..]);
+                    disposal = switch (bytes[at + 1] >> 2 & 7) {
+                        2 => .background,
+                        // Some encoders wrote 4 for it: browsers take both.
+                        3, 4 => .previous,
+                        else => .keep,
+                    };
+                }
+                // The loop count: the application's name, then 1 and the count.
+                if (label == 0xFF and at + 16 <= bytes.len and bytes[at] == 11 and bytes[at + 12] >= 3 and bytes[at + 13] == 1) {
+                    const name = bytes[at + 1 ..][0..11];
+                    if (std.mem.eql(u8, name, "NETSCAPE2.0") or std.mem.eql(u8, name, "ANIMEXTS1.0")) loops = @intCast(le16(bytes[at + 14 ..]));
                 }
                 at = try skipBlocks(bytes, at);
             },
@@ -145,6 +169,9 @@ fn firstFrame(bytes: []const u8, screen: Screen) error{Corrupt}!Frame {
                     .height = le16(d[6..]),
                     .interlaced = flags & 0x40 != 0,
                     .transparent = transparent,
+                    .disposal = disposal,
+                    .delay = delay,
+                    .loops = loops,
                     .palette_at = if (local) table else screen.palette_at,
                     .colors = if (local) colors else screen.colors,
                     .data = data,
@@ -156,7 +183,7 @@ fn firstFrame(bytes: []const u8, screen: Screen) error{Corrupt}!Frame {
 }
 
 /// Past a chain of length-prefixed blocks and the empty block that ends it.
-fn skipBlocks(bytes: []const u8, start: usize) error{Corrupt}!usize {
+pub fn skipBlocks(bytes: []const u8, start: usize) error{Corrupt}!usize {
     var at = start;
     while (true) {
         if (at >= bytes.len) return error.Corrupt;
@@ -174,19 +201,26 @@ const CodeReader = struct {
     bits: u32 = 0,
     count: u5 = 0,
     ended: bool = false,
+    /// It ended where the file does, not at the empty block.
+    cut: bool = false,
 
     fn byte(r: *CodeReader) ?u8 {
         if (r.ended) return null;
         if (r.left == 0) {
-            if (r.at >= r.bytes.len) return r.end();
+            if (r.at >= r.bytes.len) return r.cutShort();
             r.left = r.bytes[r.at];
             r.at += 1;
             if (r.left == 0) return r.end();
         }
-        if (r.at >= r.bytes.len) return r.end();
+        if (r.at >= r.bytes.len) return r.cutShort();
         r.left -= 1;
         r.at += 1;
         return r.bytes[r.at - 1];
+    }
+
+    fn cutShort(r: *CodeReader) ?u8 {
+        r.cut = true;
+        return r.end();
     }
 
     fn end(r: *CodeReader) ?u8 {
@@ -208,11 +242,12 @@ const CodeReader = struct {
 };
 
 /// Where the next pixel of a frame goes, row by row and pass by pass.
-const Painter = struct {
+pub const Painter = struct {
     bytes: []const u8,
     frame: Frame,
     out: []u8,
-    stride: usize,
+    /// The size of `out`: what a frame has beyond it is left out.
+    canvas: Size,
     x: u32 = 0,
     y: u32 = 0,
     pass: u2 = 0,
@@ -221,12 +256,14 @@ const Painter = struct {
     /// Writes one palette index; sets `full` after the frame's last pixel.
     /// An index with no color, as well as the transparent one, leaves the
     /// canvas clear.
-    fn put(p: *Painter, index: u8) void {
+    pub fn put(p: *Painter, index: u8) void {
         if (p.full) return;
         const f = p.frame;
-        if (index < f.colors and f.transparent != index) {
+        const x = f.x + p.x;
+        const y = f.y + p.y;
+        if (index < f.colors and f.transparent != index and x < p.canvas.width and y < p.canvas.height) {
             const rgb = p.bytes[f.palette_at + @as(usize, index) * 3 ..][0..3];
-            const o = (@as(usize, f.y + p.y)) * p.stride + @as(usize, f.x + p.x) * 4;
+            const o = (@as(usize, y) * p.canvas.width + x) * 4;
             const px = p.out[o..][0..4];
             px[0] = rgb[2];
             px[1] = rgb[1];
@@ -261,41 +298,54 @@ const Painter = struct {
     }
 };
 
-/// Decodes the frame's LZW data onto the canvas until the frame is full or the
-/// data ends or goes bad, whichever is first.
-fn drawFrame(bytes: []const u8, f: Frame, min_size: u8, out: []u8, canvas_width: u32) void {
-    if (f.width == 0 or f.height == 0) return;
+fn codeSizeOk(min_size: u8) bool {
+    return min_size >= 1 and min_size <= 8;
+}
+
+/// Decodes the frame's LZW data into `sink` (its `put`, until its `full`) until
+/// the frame is full or the data ends or goes bad, whichever is first. False if
+/// it went bad or the file ended in it; a frame its encoder ended early is good.
+pub fn drawFrame(bytes: []const u8, f: Frame, sink: anytype) bool {
+    const min_size = bytes[f.data];
+    if (!codeSizeOk(min_size)) return false;
+    if (f.width == 0 or f.height == 0) return true;
     const clear: u32 = @as(u32, 1) << @intCast(min_size);
     const eoi = clear + 1;
 
     var prefix: [max_codes]u16 = undefined;
     var suffix: [max_codes]u8 = undefined;
     var stack: [max_codes + 1]u8 = undefined;
+    defer std.crypto.secureZero(u8, &stack);
 
     var reader: CodeReader = .{ .bytes = bytes, .at = f.data + 1 };
-    var painter: Painter = .{ .bytes = bytes, .frame = f, .out = out, .stride = @as(usize, canvas_width) * 4 };
     var avail = clear + 2;
     var width: u4 = @intCast(min_size + 1);
     var old: ?u32 = null;
     var first: u8 = 0;
 
-    while (!painter.full) {
-        const in = reader.code(width) orelse return;
+    // A pixel a code at worst, and a clear before each: a stream of nothing but
+    // clears would otherwise keep this busy for as long as the file is.
+    var codes = @as(u64, f.width) * f.height * 2 + 64;
+
+    while (!sink.full) {
+        codes -= 1;
+        if (codes == 0) return false;
+        const in = reader.code(width) orelse return !reader.cut;
         if (in == clear) {
             avail = clear + 2;
             width = @intCast(min_size + 1);
             old = null;
             continue;
         }
-        if (in == eoi) return;
+        if (in == eoi) return true;
         const prev = old orelse {
-            if (in >= clear) return;
+            if (in >= clear) return false;
             first = @intCast(in);
-            painter.put(first);
+            sink.put(first);
             old = in;
             continue;
         };
-        if (in > avail) return;
+        if (in > avail) return false;
         var depth: usize = 0;
         var c = in;
         if (c == avail) {
@@ -321,256 +371,12 @@ fn drawFrame(bytes: []const u8, f: Frame, min_size: u8, out: []u8, canvas_width:
         old = in;
         while (depth > 0) {
             depth -= 1;
-            painter.put(stack[depth]);
+            sink.put(stack[depth]);
         }
     }
+    return true;
 }
 
-const testing = std.testing;
-
-/// A byte stream under construction, with a real LZW encoder's code widths:
-/// it sends literals only, growing its width exactly as the decoder must.
-const TestGif = struct {
-    list: std.ArrayList(u8) = .empty,
-
-    fn deinit(g: *TestGif) void {
-        g.list.deinit(testing.allocator);
-    }
-
-    fn add(g: *TestGif, b: []const u8) !void {
-        try g.list.appendSlice(testing.allocator, b);
-    }
-
-    fn lzw(g: *TestGif, min_size: u8, pixels: []const u8) !void {
-        const gpa = testing.allocator;
-        try g.list.append(gpa, min_size);
-        var packed_bytes: std.ArrayList(u8) = .empty;
-        defer packed_bytes.deinit(gpa);
-        const clear: u32 = @as(u32, 1) << @intCast(min_size);
-        var width: u5 = @intCast(min_size + 1);
-        var avail: u32 = clear + 2;
-        var bits: u64 = clear;
-        var count: u6 = width;
-        var started = false;
-        for (pixels) |p| {
-            if (started and avail < max_codes) {
-                avail += 1;
-            }
-            bits |= @as(u64, p) << count;
-            count += width;
-            if (started and avail == @as(u32, 1) << width and width < 12) width += 1;
-            started = true;
-            while (count >= 8) {
-                try packed_bytes.append(gpa, @truncate(bits));
-                bits >>= 8;
-                count -= 8;
-            }
-        }
-        bits |= @as(u64, clear + 1) << count;
-        count += width;
-        while (count > 0) {
-            try packed_bytes.append(gpa, @truncate(bits));
-            bits >>= 8;
-            count -|= 8;
-        }
-        var rest = packed_bytes.items;
-        while (rest.len > 0) {
-            const n = @min(rest.len, 255);
-            try g.list.append(gpa, @intCast(n));
-            try g.add(rest[0..n]);
-            rest = rest[n..];
-        }
-        try g.list.append(gpa, 0);
-        try g.list.append(gpa, 0x3B);
-    }
-};
-
-fn expectPixel(d: Decoded, x: u32, y: u32, bgra: [4]u8) !void {
-    try testing.expectEqualSlices(u8, &bgra, d.bgra[(@as(usize, y) * d.width + x) * 4 ..][0..4]);
-}
-
-/// The worked example of the format's usual explanation, a real encoder's bytes.
-const sample = [_]u8{
-    'G',  'I',  'F',  '8',  '9',  'a',  10,   0,    10,   0,    0x91, 0,    0,
-    0xFF, 0xFF, 0xFF, 0xFF, 0,    0,    0,    0,    0xFF, 0,    0,    0,    0x21,
-    0xF9, 4,    0,    0,    0,    0,    0,    0x2C, 0,    0,    0,    0,    10,
-    0,    10,   0,    0,    2,    22,   0x8C, 0x2D, 0x99, 0x87, 0x2A, 0x1C, 0xDC,
-    0x33, 0xA0, 0x02, 0x75, 0xEC, 0x95, 0xFA, 0xA8, 0xDE, 0x60, 0x8C, 0x04, 0x91,
-    0x4C, 0x01, 0,    0x3B,
-};
-
-test "a real encoder's GIF, palette and LZW and its clear and end codes" {
-    const gpa = testing.allocator;
-    try testing.expect(matches(&sample));
-    try testing.expect(!matches("GIF88a"));
-    const s = size(&sample).?;
-    try testing.expectEqual(@as(u32, 10), s.width);
-    const d = try decode(gpa, &sample);
-    defer d.deinit(gpa);
-    try testing.expectEqual(@as(u32, 10), d.width);
-    try testing.expectEqual(@as(u32, 10), d.height);
-    const rows = [10]*const [10]u8{
-        "1111122222", "1111122222", "1111122222", "1110000222", "1110000222",
-        "2220000111", "2220000111", "2222211111", "2222211111", "2222211111",
-    };
-    const colors = [3][4]u8{ .{ 255, 255, 255, 255 }, .{ 0, 0, 255, 255 }, .{ 255, 0, 0, 255 } };
-    for (rows, 0..) |row, y| for (row, 0..) |ch, x| try expectPixel(d, @intCast(x), @intCast(y), colors[ch - '0']);
-}
-
-fn header(g: *TestGif, w: u8, h: u8, palette: []const u8, table_bits: u8) !void {
-    try g.add("GIF89a");
-    try g.add(&.{ w, 0, h, 0, 0x80 | table_bits, 0, 0 });
-    try g.add(palette);
-}
-
-test "a frame at an offset, its transparency index, and an interlaced frame's row order" {
-    const gpa = testing.allocator;
-    const palette = [_]u8{ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120 };
-
-    var g: TestGif = .{};
-    defer g.deinit();
-    try header(&g, 4, 3, &palette, 1);
-    try g.add(&.{ 0x21, 0xF9, 4, 1, 0, 0, 2, 0 }); // index 2 is transparent
-    try g.add(&.{ 0x2C, 1, 0, 1, 0, 2, 0, 2, 0, 0 });
-    try g.lzw(2, &.{ 0, 1, 2, 3 });
-    const d = try decode(gpa, g.list.items);
-    defer d.deinit(gpa);
-    try testing.expectEqual(@as(u32, 4), d.width);
-    try testing.expectEqual(@as(u32, 3), d.height);
-    try expectPixel(d, 0, 0, .{ 0, 0, 0, 0 });
-    try expectPixel(d, 1, 1, .{ 30, 20, 10, 255 });
-    try expectPixel(d, 2, 1, .{ 60, 50, 40, 255 });
-    try expectPixel(d, 1, 2, .{ 0, 0, 0, 0 });
-    try expectPixel(d, 2, 2, .{ 120, 110, 100, 255 });
-    try expectPixel(d, 3, 2, .{ 0, 0, 0, 0 });
-
-    // Nine rows in the order 0 8, 4, 2 6, 1 3 5 7: coded index is the true row mod 4.
-    var il: TestGif = .{};
-    defer il.deinit();
-    try header(&il, 1, 9, &palette, 1);
-    try il.add(&.{ 0x2C, 0, 0, 0, 0, 1, 0, 9, 0, 0x40 });
-    const order = [_]u8{ 0, 8, 4, 2, 6, 1, 3, 5, 7 };
-    var coded: [9]u8 = undefined;
-    for (order, &coded) |row, *c| c.* = row % 4;
-    try il.lzw(2, &coded);
-    const di = try decode(gpa, il.list.items);
-    defer di.deinit(gpa);
-    for (0..9) |y| try testing.expectEqual(palette[(y % 4) * 3 + 2], di.bgra[y * 4]);
-}
-
-test "a local palette, a full dictionary without a clear, a cut-short frame, a frame past the screen" {
-    const gpa = testing.allocator;
-    const palette = [_]u8{ 1, 1, 1, 2, 2, 2 };
-    const local = [_]u8{ 9, 8, 7, 6, 5, 4 };
-
-    var g: TestGif = .{};
-    defer g.deinit();
-    try header(&g, 100, 100, &palette, 0);
-    try g.add(&.{ 0x2C, 0, 0, 0, 0, 100, 0, 100, 0, 0x80 });
-    try g.add(&local);
-    var noise: [10000]u8 = undefined;
-    var rng = std.Random.DefaultPrng.init(1);
-    for (&noise) |*n| n.* = rng.random().int(u1);
-    try g.lzw(2, &noise);
-    const d = try decode(gpa, g.list.items);
-    defer d.deinit(gpa);
-    for (noise, 0..) |n, i| try testing.expectEqual(local[@as(usize, n) * 3 + 2], d.bgra[i * 4]);
-
-    const cut = try decode(gpa, g.list.items[0 .. g.list.items.len / 2]);
-    defer cut.deinit(gpa);
-    try testing.expectEqual(@as(u8, 255), cut.bgra[3]);
-    try testing.expectEqual(@as(u8, 0), cut.bgra[cut.bgra.len - 1]);
-
-    var big: TestGif = .{};
-    defer big.deinit();
-    try header(&big, 1, 1, &palette, 0);
-    try big.add(&.{ 0x2C, 1, 0, 0, 0, 2, 0, 1, 0, 0 });
-    try big.lzw(2, &.{ 0, 1 });
-    try testing.expectEqual(@as(u32, 3), size(big.list.items).?.width);
-    const db = try decode(gpa, big.list.items);
-    defer db.deinit(gpa);
-    try testing.expectEqual(@as(u32, 3), db.width);
-    try expectPixel(db, 2, 0, .{ 2, 2, 2, 255 });
-}
-
-test "refusals" {
-    const gpa = testing.allocator;
-    try testing.expectError(error.NotGif, decode(gpa, "PNG"));
-    try testing.expectError(error.Corrupt, decode(gpa, "GIF89a"));
-    try testing.expectEqual(@as(?Size, null), size("GIF89a"));
-    var g: TestGif = .{};
-    defer g.deinit();
-    try g.add("GIF89a");
-    try g.add(&.{ 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2 });
-    try testing.expectError(error.TooLarge, decode(gpa, g.list.items));
-    try testing.expectEqual(@as(u32, 65535), size(g.list.items).?.width);
-}
-
-/// PIL's encoder: 32x20, interlaced, index 3 transparent, a pattern of 16 colors.
-const real_interlaced = [_]u8{
-    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x20, 0x00, 0x14, 0x00, 0x83, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x10, 0xEF, 0x08, 0x20, 0xDF, 0x10, 0x30, 0xCF,
-    0x18, 0x40, 0xBF, 0x20, 0x50, 0xAF, 0x28, 0x60, 0x9F, 0x30, 0x70, 0x8F, 0x38, 0x80, 0x7F, 0x40, 0x90, 0x6F, 0x48, 0xA0, 0x5F, 0x50, 0xB0, 0x4F,
-    0x58, 0xC0, 0x3F, 0x60, 0xD0, 0x2F, 0x68, 0xE0, 0x1F, 0x70, 0xF0, 0x0F, 0x78, 0x21, 0xF9, 0x04, 0x01, 0x00, 0x00, 0x03, 0x00, 0x2C, 0x00, 0x00,
-    0x00, 0x00, 0x20, 0x00, 0x14, 0x00, 0x40, 0x08, 0xF1, 0x00, 0x01, 0x08, 0x0C, 0x40, 0x50, 0x80, 0xC1, 0x01, 0x08, 0x09, 0x28, 0x2C, 0xC0, 0xD0,
-    0x80, 0xC3, 0x03, 0x10, 0x11, 0x48, 0x4C, 0x40, 0x51, 0x81, 0x02, 0x85, 0x04, 0x18, 0x16, 0x70, 0x68, 0x00, 0xE2, 0x01, 0x89, 0x08, 0x28, 0x26,
-    0xB0, 0xA8, 0x60, 0x81, 0x49, 0x06, 0x28, 0x1B, 0xA8, 0x74, 0xE0, 0x00, 0xA4, 0x48, 0x92, 0x26, 0x17, 0xA0, 0x64, 0xA0, 0xB2, 0x01, 0x4B, 0x07,
-    0x0F, 0x72, 0x0A, 0x04, 0x40, 0x30, 0x80, 0xC1, 0x9F, 0x08, 0x07, 0x60, 0xD4, 0xC8, 0xD1, 0xA3, 0xCB, 0x8A, 0x16, 0x63, 0xA2, 0x2C, 0x1A, 0x71,
-    0x22, 0xD2, 0x92, 0x27, 0x53, 0xAE, 0x64, 0x99, 0xF3, 0xC1, 0xC0, 0x82, 0x07, 0x13, 0x2E, 0x6C, 0xF8, 0xB0, 0x69, 0xC8, 0xA7, 0x26, 0x83, 0x0E,
-    0xE5, 0xDA, 0xD1, 0xEB, 0xCB, 0xA4, 0x51, 0x69, 0x36, 0x20, 0xDA, 0xF5, 0xA3, 0xD3, 0x91, 0x68, 0x65, 0x4A, 0xB5, 0x49, 0xF5, 0x81, 0xD1, 0xB7,
-    0x30, 0xD3, 0xD6, 0xBC, 0x59, 0x75, 0x27, 0xC1, 0xB3, 0x50, 0xE5, 0xAA, 0xA5, 0x8B, 0x53, 0xE7, 0x55, 0x9F, 0x59, 0xFD, 0x62, 0x15, 0x20, 0x76,
-    0xEB, 0xC6, 0xB6, 0x47, 0xE1, 0xF6, 0x04, 0xAA, 0x35, 0x23, 0xD9, 0xBB, 0x5F, 0xE1, 0x42, 0xA5, 0x2C, 0xD4, 0x31, 0x53, 0xB7, 0x99, 0xF3, 0xCA,
-    0x6D, 0x6C, 0xF9, 0x71, 0x59, 0xD0, 0x80, 0x95, 0x4A, 0x1D, 0x6B, 0x1A, 0x73, 0x6A, 0xBD, 0x53, 0xD9, 0x9E, 0x8E, 0x2C, 0x7A, 0xE6, 0xDE, 0xBA,
-    0x9F, 0x69, 0xC7, 0xB5, 0x3D, 0xB5, 0xB0, 0x55, 0x00, 0xAE, 0xC1, 0xC2, 0x26, 0xDC, 0xF7, 0xAA, 0xEE, 0xC0, 0xBC, 0x89, 0x1B, 0xE6, 0x89, 0xF5,
-    0xB5, 0xE0, 0xDB, 0xBE, 0x15, 0x23, 0x66, 0x3C, 0x20, 0x20, 0x00, 0x3B,
-};
-
-/// PIL's encoder: 12x10 of random indices.
-const real_noise = [_]u8{
-    0x47, 0x49, 0x46, 0x38, 0x37, 0x61, 0x0C, 0x00, 0x0A, 0x00, 0x83, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x10, 0xEF, 0x08, 0x20, 0xDF, 0x10, 0x30, 0xCF,
-    0x18, 0x40, 0xBF, 0x20, 0x50, 0xAF, 0x28, 0x60, 0x9F, 0x30, 0x70, 0x8F, 0x38, 0x80, 0x7F, 0x40, 0x90, 0x6F, 0x48, 0xA0, 0x5F, 0x50, 0xB0, 0x4F,
-    0x58, 0xC0, 0x3F, 0x60, 0xD0, 0x2F, 0x68, 0xE0, 0x1F, 0x70, 0xF0, 0x0F, 0x78, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x0A, 0x00, 0x00, 0x08,
-    0x79, 0x00, 0x11, 0x2C, 0x00, 0xE0, 0xE0, 0x40, 0x80, 0x02, 0x03, 0x16, 0x3C, 0x38, 0xC0, 0x60, 0xC0, 0x01, 0x00, 0x06, 0x1A, 0x20, 0x28, 0xC0,
-    0xA0, 0x80, 0x00, 0x02, 0x0E, 0x08, 0x10, 0x00, 0x00, 0xD1, 0x40, 0x81, 0x02, 0x09, 0x14, 0x18, 0xF0, 0x68, 0x80, 0x41, 0x02, 0x00, 0x0B, 0x1A,
-    0x14, 0x20, 0x80, 0x40, 0x80, 0x82, 0x93, 0x0A, 0x04, 0x24, 0x58, 0x90, 0xE0, 0x81, 0x82, 0x02, 0x0F, 0x1E, 0x14, 0x08, 0x80, 0x00, 0x25, 0x03,
-    0x00, 0x0D, 0x16, 0xFC, 0x74, 0x70, 0xD0, 0x80, 0x43, 0x07, 0x0B, 0x16, 0x20, 0x70, 0x90, 0x30, 0x41, 0x80, 0x06, 0x02, 0x0C, 0x28, 0x58, 0x40,
-    0x40, 0x41, 0xCB, 0x90, 0x09, 0x2C, 0x12, 0xA8, 0xB9, 0x53, 0x00, 0x83, 0x00, 0x07, 0x94, 0x3A, 0x68, 0x40, 0x20, 0x40, 0x00, 0x9B, 0x06, 0x08,
-    0x04, 0x04, 0x00, 0x3B,
-};
-
-test "a real interlaced, transparent GIF" {
-    const gpa = testing.allocator;
-    const d = try decode(gpa, &real_interlaced);
-    defer d.deinit(gpa);
-    try testing.expectEqual(@as(u32, 32), d.width);
-    try testing.expectEqual(@as(u32, 20), d.height);
-    for (0..20) |y| for (0..32) |x| {
-        const i: u8 = @intCast((x / 3 + y / 2) % 16);
-        const want: [4]u8 = if (i == 3) .{ 0, 0, 0, 0 } else .{ i * 8, 255 - i * 16, i * 16, 255 };
-        try expectPixel(d, @intCast(x), @intCast(y), want);
-    };
-}
-
-fn mustNotCrash(gpa: std.mem.Allocator, bytes: []const u8) void {
-    _ = matches(bytes);
-    _ = size(bytes);
-    const d = decode(gpa, bytes) catch return;
-    std.debug.assert(d.bgra.len == @as(usize, d.width) * d.height * 4);
-    d.deinit(gpa);
-}
-
-test "every byte mutated and every truncation of real files: no crash, no leak" {
-    const gpa = testing.allocator;
-    for ([_][]const u8{ &sample, &real_interlaced, &real_noise }) |file| {
-        const copy = try gpa.dupe(u8, file);
-        defer gpa.free(copy);
-        for (copy, 0..) |*b, i| {
-            const was = b.*;
-            for ([_]u8{ was ^ 0xFF, was ^ 0x01, was ^ 0x80, 0xFF, 0x00 }) |v| {
-                b.* = v;
-                mustNotCrash(gpa, copy);
-            }
-            b.* = was;
-            mustNotCrash(gpa, copy[0..i]);
-        }
-    }
+test {
+    _ = @import("gif_decode_test.zig");
 }

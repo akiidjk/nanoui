@@ -4,6 +4,8 @@ const std = @import("std");
 const w = @import("win32.zig");
 const open = @import("clipboard_open.zig").open;
 const image = @import("clipboard_image.zig");
+const limits = @import("../ui/clipboard.zig");
+const wiping = @import("../ui/wiping.zig").wiping;
 const png_decoder = @import("../ui/png_decode.zig");
 const Allocator = std.mem.Allocator;
 const Pixels = @import("../ui/gpu.zig").Pixels;
@@ -104,30 +106,31 @@ pub fn readFiles(gpa: Allocator) !?[][]u8 {
     if (!validDrop(drop.bytes)) return null;
     const hdrop: w.HDROP = @ptrCast(drop.mem);
     const count = w.DragQueryFileW(hdrop, 0xffff_ffff, null, 0);
-    var paths: std.ArrayList([]u8) = .empty;
-    defer {
-        for (paths.items) |path| gpa.free(path);
-        paths.deinit(gpa);
-    }
+    var paths: limits.PathList = .{ .gpa = gpa };
+    defer paths.deinit();
     for (0..count) |i| {
+        if (paths.too_large) break;
         const path = try @import("drop_files.zig").readPath(gpa, hdrop, @intCast(i)) orelse continue;
+        defer gpa.free(path);
         switch (std.fs.path.getWin32PathType(u8, path)) {
-            .drive_absolute, .unc_absolute, .local_device => {},
-            else => {
-                gpa.free(path);
-                continue;
-            },
+            .drive_absolute, .unc_absolute, .local_device => try paths.add(path),
+            else => {},
         }
-        errdefer gpa.free(path);
-        try paths.append(gpa, path);
     }
-    if (paths.items.len == 0) return null;
-    return try paths.toOwnedSlice(gpa);
+    return paths.take();
 }
 
 /// Copy the first available format, then release the clipboard before
 /// validation or conversion. Only try a fallback for the same clipboard.
 pub fn readImage(gpa: Allocator) !?[]u8 {
+    return readImageWithin(gpa, limits.max_image_bytes);
+}
+
+/// As `readImage`, and null for one of more than `max` bytes, as the
+/// clipboard has it or as PNG.
+pub fn readImageWithin(caller: Allocator, max: usize) !?[]u8 {
+    // The copies made here are wiped; the caller frees what it gets.
+    const gpa = wiping(&caller);
     const png = w.RegisterClipboardFormatW(std.unicode.utf8ToUtf16LeStringLiteral("PNG"));
     const formats = [_]u32{ png, CF_DIBV5, CF_DIB, CF_BITMAP };
     var sequence: ?isize = null;
@@ -139,15 +142,13 @@ pub fn readImage(gpa: Allocator) !?[]u8 {
             if (sequence) |previous| if (changeCount() != previous) return null;
             if (kind == CF_BITMAP) {
                 const bitmap = w.GetClipboardData(kind) orelse return null;
-                break try bitmapPixels(gpa, bitmap) orelse return null;
+                break try bitmapPixels(gpa, bitmap, max) orelse return null;
             }
             const raw = Locked.get(kind) orelse continue;
             defer raw.release();
             sequence = changeCount();
             if (kind == png and !png_decoder.validHeader(raw.bytes)) continue;
-            // Bound the snapshot before parsing. Allow 16-bit RGBA plus
-            // a filter byte per pixel for a single-column PNG.
-            if (raw.bytes.len > image.max_pixels * 9) continue;
+            if (raw.bytes.len > max) continue;
             break :copy try gpa.dupe(u8, raw.bytes);
         };
         if (kind == png) {
@@ -160,10 +161,13 @@ pub fn readImage(gpa: Allocator) !?[]u8 {
             return try gpa.realloc(bytes, len);
         }
         defer gpa.free(bytes);
-        if (try image.dibPixels(gpa, bytes)) |px| break px;
+        if (try image.dibPixelsWithin(gpa, bytes, max)) |px| break px;
     } else return null;
     defer pixels.deinit(gpa);
-    return try @import("../ui/png.zig").encode(gpa, pixels);
+    const encoded = try @import("../ui/png.zig").encode(gpa, pixels);
+    if (encoded.len <= max) return encoded;
+    gpa.free(encoded);
+    return null;
 }
 
 const Bitmap = extern struct {
@@ -182,13 +186,13 @@ extern "gdi32" fn DeleteDC(dc: w.HDC) callconv(.winapi) w.BOOL;
 extern "gdi32" fn GetDIBits(dc: w.HDC, bitmap: *anyopaque, start: u32, lines: u32, bits: [*]u8, info: *w.BITMAPINFOHEADER, usage: u32) callconv(.winapi) i32;
 
 /// CF_BITMAP is an HBITMAP, not an HGLOBAL. Ask GDI for top-down BGRX.
-fn bitmapPixels(gpa: Allocator, bitmap: *anyopaque) !?Pixels {
+fn bitmapPixels(gpa: Allocator, bitmap: *anyopaque, max: usize) !?Pixels {
     var desc: Bitmap = undefined;
     if (GetObjectW(bitmap, @sizeOf(Bitmap), &desc) != @sizeOf(Bitmap)) return null;
     if (desc.width <= 0 or desc.height <= 0) return null;
     const width: usize = @intCast(desc.width);
     const height: usize = @intCast(desc.height);
-    if (width > image.max_pixels / height) return null;
+    if (width > @min(image.max_pixels, max / 4) / height) return null;
     const dc = CreateCompatibleDC(null) orelse return null;
     defer _ = DeleteDC(dc);
     var info: w.BITMAPINFOHEADER = .{ .biWidth = desc.width, .biHeight = -desc.height };
@@ -243,7 +247,7 @@ test "Windows clipboard GDI fallback converts a bottom-up HBITMAP to opaque top-
     defer _ = gdi.DeleteObject(bitmap);
     const bytes: *[8]u8 = @ptrCast(ptr.?);
     bytes.* = .{ 1, 2, 3, 0, 4, 5, 6, 17 };
-    const px = (try bitmapPixels(std.testing.allocator, bitmap)) orelse return error.NoBitmap;
+    const px = (try bitmapPixels(std.testing.allocator, bitmap, 8)) orelse return error.NoBitmap;
     defer px.deinit(std.testing.allocator);
     try std.testing.expectEqualSlices(u8, &.{ 4, 5, 6, 255, 1, 2, 3, 255 }, px.bytes);
 }

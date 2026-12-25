@@ -57,6 +57,8 @@ pub const Tray = struct {
     menu: ?*menu_mod.Menu = null,
     target: ?objc.Object = null,
     on_click: ?Click = null,
+    /// The app's list it is in (`App.newTray`), to leave when destroyed.
+    list: ?*std.ArrayList(*Tray) = null,
 
     pub fn create(gpa: std.mem.Allocator, app_name: []const u8, opts: Options) !*Tray {
         const pool = objc.Pool.push();
@@ -87,7 +89,14 @@ pub const Tray = struct {
         return self;
     }
 
+    fn leaveList(self: *Tray) void {
+        const list = self.list orelse return;
+        const i = std.mem.indexOfScalar(*Tray, list.items, self) orelse return;
+        _ = list.orderedRemove(i);
+    }
+
     pub fn destroy(self: *Tray) void {
+        self.leaveList();
         const bar = objc.msg(objc.Object, objc.class("NSStatusBar"), "systemStatusBar", .{});
         objc.msg(void, bar, "removeStatusItem:", .{self.item});
         objc.release(self.item);
@@ -207,4 +216,18 @@ test "a click with on_click and a menu runs on_click and then opens the menu; a 
     try t.expectEqual(ClickAction.click, clickAction(true, true, false));
     try t.expectEqual(ClickAction.menu, clickAction(false, false, true));
     try t.expectEqual(ClickAction.none, clickAction(false, false, false));
+}
+
+test "a destroyed tray leaves the app's list, so the app doesn't destroy it again" {
+    const gpa = std.testing.allocator;
+    var list: std.ArrayList(*Tray) = .empty;
+    defer list.deinit(gpa);
+    var trays: [3]Tray = undefined;
+    for (&trays) |*t| {
+        t.list = &list;
+        try list.append(gpa, t);
+    }
+    trays[1].leaveList();
+    trays[1].leaveList();
+    try std.testing.expectEqualSlices(*Tray, &.{ &trays[0], &trays[2] }, list.items);
 }

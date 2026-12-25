@@ -2,8 +2,8 @@
 //! of building, measuring and painting the window again. This is the cheap
 //! form of a scroll layer: one tile, the last frame, translated.
 //!
-//! It does not apply when the tree omitted rows (`ui.list`, or a spacer
-//! standing in for them), or when a scrolling box contains nested clips.
+//! It does not apply when the tree omitted rows (`ui.list`, `ui.virtualList`,
+//! or a spacer standing in for them), or when a scrolling box contains nested clips.
 //! Those have to be built at the new offset. A frame that is animating or
 //! changed state is built again too.
 const std = @import("std");
@@ -29,6 +29,8 @@ pub const State = struct {
     scroll_delta: bool = false,
     /// `ui.list` built this frame: its rows are not all in the tree.
     virtual_list: bool = false,
+    /// The `ui.virtualList`s of this build, to settle after layout.
+    lists: std.ArrayList(*@import("virtual_list.zig").Body) = .empty,
     /// Last painted scene, for a scroll that only moved.
     scroll_scene: std.ArrayList(gpu.Instance) = .empty,
     scroll_offsets: std.ArrayList(ScrollOffset) = .empty,
@@ -36,6 +38,7 @@ pub const State = struct {
     host_theme: Theme = .light,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
+        s.lists.deinit(gpa);
         s.scroll_scene.deinit(gpa);
         s.scroll_offsets.deinit(gpa);
     }

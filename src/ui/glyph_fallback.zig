@@ -43,6 +43,8 @@ pub fn around(left: i32, top: i32, right: i32, bottom: i32) ?Raster {
 /// `color`: drawn as is (emoji); otherwise tinted with the text colour.
 pub const Placed = struct { uv: [4]f32, w: f32, h: f32, ascent: f32, left: f32, color: bool };
 
+/// The largest box drawn, in device pixels a side.
+const max_side = 512;
 const max_entries = 1024;
 const max_bitmap_bytes = 8 * 1024 * 1024;
 
@@ -121,7 +123,8 @@ pub fn colored(text: []const u8) bool {
 /// have some in outline (DejaVu Sans has faces), which a host that draws
 /// colours is asked for instead.
 pub fn presentsEmoji(cp: u21) bool {
-    if (cp >= 0x1f000) return isPictographic(cp) or (cp >= 0x1f1e6 and cp <= 0x1f1ff);
+    // Pictographs, flags' letters, skin tones.
+    if (cp >= 0x1f000) return isPictographic(cp) or (cp >= 0x1f1e6 and cp <= 0x1f1ff) or (cp >= 0x1f3fb and cp <= 0x1f3ff);
     if (cp == 0xfe0f) return true;
     if (cp < 0x231a or cp > 0x2b55) return false;
     // Emoji_Presentation below U+1F000.
@@ -137,6 +140,22 @@ pub fn presentsEmoji(cp: u21) bool {
     return false;
 }
 
+/// Whether a cluster is to be an emoji, not text: some character of it asks
+/// for one, and no text selector (U+FE0E) says otherwise. The emoji selector
+/// asks for the character before it, if that has an emoji to be: a
+/// pictograph (they are those of Unicode's emoji-variation-sequences.txt),
+/// or a keycap's digit. After any other it means nothing.
+pub fn asksForEmoji(text: []const u8) bool {
+    var it = (std.unicode.Utf8View.init(text) catch return false).iterator();
+    var asks = text.len == 7 and std.mem.endsWith(u8, text, "\u{fe0f}\u{20e3}") and std.mem.indexOfScalar(u8, "0123456789#*", text[0]) != null;
+    var before: u21 = 0;
+    while (it.nextCodepoint()) |cp| : (before = cp) {
+        if (cp == 0xfe0e) return false;
+        asks = asks or if (cp == 0xfe0f) isPictographic(before) else presentsEmoji(cp);
+    }
+    return asks;
+}
+
 /// Whether the host drew with its white paint alone: a glyph of no color,
 /// as ☎ is with the text selector after it.
 fn paintOnly(rgba: []const u8, premultiplied: bool) bool {
@@ -149,11 +168,19 @@ fn paintOnly(rgba: []const u8, premultiplied: bool) bool {
     return true;
 }
 
+/// Whether the host's box for `text` is one that is drawn here. A larger one
+/// is not the host's to shape: its outline can be of any size. No box is no
+/// ink, which fits.
+pub fn fits(hooks: Hooks, text: []const u8, px: f32) bool {
+    const r = hooks.box(hooks.ctx, text, px) orelse return true;
+    return r.width <= max_side and r.height <= max_side;
+}
+
 /// Premultiplied BGRA: emoji as drawn, other text white so a tint colours it.
 /// Pixels the host premultiplied already are only reordered.
 fn rasterize(gpa: std.mem.Allocator, hooks: Hooks, text: []const u8, px: f32) ?Pixels {
     const r = hooks.box(hooks.ctx, text, px) orelse return null;
-    if (r.width == 0 or r.height == 0 or r.width > 512 or r.height > 512) return null;
+    if (r.width == 0 or r.height == 0 or r.width > max_side or r.height > max_side) return null;
     const bytes = gpa.alloc(u8, @as(usize, r.width) * r.height * 4) catch return null;
     @memset(bytes, 0);
     if (!hooks.draw(hooks.ctx, text, px, r, bytes)) {

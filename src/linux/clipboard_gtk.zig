@@ -16,18 +16,11 @@ pub fn load(comptime T: type) ?T {
     return api;
 }
 
-pub const Image3 = struct {
-    gtk_clipboard_wait_for_image: *const fn (Obj) callconv(.c) ?Obj,
-};
-
-pub const Image4 = struct {
-    gdk_clipboard_read_texture_async: *const fn (Obj, Obj, Async, ?Obj) callconv(.c) void,
-    gdk_clipboard_read_texture_finish: Finish,
-    gdk_pixbuf_get_from_texture: *const fn (Obj) callconv(.c) ?Obj,
-};
-
-pub const Png = struct {
-    gdk_pixbuf_save_to_bufferv: *const fn (Obj, *?[*]u8, *usize, [*:0]const u8, ?Strv, ?Strv, ?Obj) callconv(.c) c_int,
+pub const Contents3 = struct {
+    gtk_clipboard_wait_for_contents: *const fn (Obj, ?Obj) callconv(.c) ?Obj,
+    gtk_selection_data_get_length: *const fn (Obj) callconv(.c) c_int,
+    gtk_selection_data_get_data: *const fn (Obj) callconv(.c) ?[*]const u8,
+    gtk_selection_data_free: *const fn (Obj) callconv(.c) void,
 };
 
 pub const Files3 = struct {
@@ -44,7 +37,7 @@ pub const Files4 = struct {
     g_file_get_uri: *const fn (Obj) callconv(.c) ?[*:0]u8,
 };
 
-pub const Uris4 = struct {
+pub const Stream4 = struct {
     gdk_clipboard_get_formats: *const fn (Obj) callconv(.c) Obj,
     gdk_content_formats_contain_mime_type: *const fn (Obj, [*:0]const u8) callconv(.c) c_int,
     gdk_clipboard_read_async: *const fn (Obj, [*:null]const ?[*:0]const u8, c_int, Obj, Async, ?Obj) callconv(.c) void,

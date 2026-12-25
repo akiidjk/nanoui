@@ -243,15 +243,7 @@ pub const TextLines = struct {
     caret_line: usize = 0,
 };
 
-/// Where copied text goes: the system's clipboard, or the Tester's own.
-pub const Clipboard = struct {
-    ctx: ?*anyopaque = null,
-    write: *const fn (ctx: ?*anyopaque, text: []const u8) void = systemWrite,
-
-    fn systemWrite(_: ?*anyopaque, s: []const u8) void {
-        @import("../platform.zig").clipboardWrite(s);
-    }
-};
+pub const Clipboard = @import("clipboard.zig").Clipboard;
 
 pub const TextDrag = struct {
     pending: bool = false,
@@ -320,6 +312,14 @@ pub const KeyState = struct {
     vim_op_count: u16 = 0,
     vim_prefix: u8 = 0,
     vim_find: [2]u8 = .{ 0, 0 },
+
+    pub fn forgetKills(k: *KeyState) void {
+        std.crypto.secureZero(u8, std.mem.asBytes(&k.ring));
+        k.ring_len = @splat(0);
+        k.ring_count = 0;
+        k.last_kill = false;
+        k.yanked = null;
+    }
 };
 
 /// The pointer button of a press: clicks, presses and double clicks are
@@ -418,6 +418,9 @@ pub const Input = struct {
     keys_taken_by: u64 = 0,
     /// A key combination offered in this event (`Context.shortcut`).
     shortcut: ?Shortcut = null,
+    /// A paste (Ctrl+V, the menu's) that the view didn't take found no text:
+    /// `Context.pasteImage` and `pasteFiles` say what it did find.
+    paste_no_text: bool = false,
     /// A key let go in this event, named as `shortcut` names keys
     /// (characters lowered, `Shortcut.left`, `Shortcut.f(n)`), with the
     /// modifiers held then. Only where `Context.key_up_supported` says
@@ -539,6 +542,7 @@ pub const Input = struct {
         i.ops_field = 0;
         i.keys_taken_by = 0;
         i.shortcut = null;
+        i.paste_no_text = false;
         i.key_up = null;
         i.keys_released = false;
         i.repeat = false;

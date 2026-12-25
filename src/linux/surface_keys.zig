@@ -1,7 +1,10 @@
 //! Keyboard and input-method handling for a Linux surface (extracted from
 //! `surface.zig` to keep both files small and focused).
 const std = @import("std");
-const normalizePaste = @import("../ui/clipboard.zig").normalizePaste;
+const Allocator = std.mem.Allocator;
+const clip = @import("../ui/clipboard.zig");
+const wiping = @import("../ui/wiping.zig").wiping;
+const normalizePaste = clip.normalizePaste;
 const ime = @import("ime.zig");
 const gtk = @import("gtk.zig");
 const ui = @import("../ui/ui.zig");
@@ -83,13 +86,13 @@ pub fn keyPress(s: *Surface, keyval: c_uint, state: c_uint, e: ?*gtk.Event) bool
         if (ctrl and s.ctx.focused_text != null and editShortcut(s, base)) return true;
         // Let the view claim a rich paste even when there is a text
         // representation too. Never redirect it to a newly focused field.
-        const target = if (s.ctx.focused_text) |f| f.id else null;
+        const target = fieldId(s);
         s.ctx.shortcut_taken = false;
         in.shortcut = sc;
         s.frame();
         in.shortcut = null;
         if (s.ctx.shortcut_taken) return true;
-        if (ctrl and !alt and base == 'v') return paste(s, target orelse return false);
+        if (ctrl and !alt and base == 'v') return paste(s, target);
     }
     if (key) |k| {
         in.key = k;
@@ -100,8 +103,14 @@ pub fn keyPress(s: *Surface, keyval: c_uint, state: c_uint, e: ?*gtk.Event) bool
     return ime.keyAfter(s, if (editing) null else e, cp);
 }
 
-fn paste(s: *Surface, target: u64) bool {
-    if (s.paste_waiter != null or s.in_frame or s.ctx.focus != target) return true;
+fn fieldId(s: *const Surface) ?u64 {
+    return if (s.ctx.focused_text) |f| f.id else null;
+}
+
+/// Text goes into the field `target`. Without any, the view is asked again,
+/// about images and files (`Context.pasteImage`), field or not.
+fn paste(s: *Surface, target: ?u64) bool {
+    if (s.paste_waiter != null or s.in_frame or !std.meta.eql(fieldId(s), target)) return true;
     var live = true;
     s.paste_waiter = &live;
     defer if (live) {
@@ -109,12 +118,73 @@ fn paste(s: *Surface, target: u64) bool {
     };
     const gpa = s.gpa;
     const pasted = @import("desktop.zig").clipboard.readText(gpa) catch return true;
-    const text = pasted orelse return !live;
-    defer gpa.free(text);
-    if (!live or s.ctx.focus != target or s.ctx.focused_text == null or text.len == 0) return true;
+    defer if (pasted) |text| gpa.free(text);
+    if (!live or !std.meta.eql(fieldId(s), target)) return true;
+    const text: []u8 = pasted orelse &.{};
+    if (text.len == 0) {
+        var held: Held = .read(gpa, s.ctx.clipboard);
+        defer held.deinit(gpa);
+        if (!live or !std.meta.eql(fieldId(s), target)) return true;
+        s.ctx.clipboard = held.clipboard();
+        s.ctx.input.paste_no_text = true;
+        s.frame();
+        if (live) {
+            held.system.image_limit = s.ctx.clipboard.image_limit;
+            s.ctx.clipboard = held.system;
+        }
+        return true;
+    }
+    if (s.ctx.focus != target orelse return false) return true;
     s.ctx.paste_op = true;
     return sendEdit(s, .{ .insert = normalizePaste(text, s.ctx.focused_multiline) });
 }
+
+/// The clipboard's image and files, read before the view is built: GTK runs
+/// other events while it waits for their owner, and input that arrives in
+/// the middle of a build is lost. The view gets copies.
+const Held = struct {
+    system: clip.Clipboard,
+    files: Allocator.Error!?[][]u8,
+    image: Allocator.Error!?[]u8,
+
+    fn read(gpa: Allocator, system: clip.Clipboard) Held {
+        return .{ .system = system, .files = system.readFiles(gpa), .image = system.readImage(gpa) };
+    }
+
+    fn deinit(h: *Held, gpa: Allocator) void {
+        if (h.files catch null) |files| @import("dialog.zig").freePaths(gpa, files);
+        if (h.image catch null) |image| wiping(&gpa).free(image);
+    }
+
+    fn clipboard(h: *Held) clip.Clipboard {
+        return .{ .ctx = h, .write = write, .read_image = readImage, .read_files = readFiles, .image_limit = h.system.image_limit };
+    }
+
+    fn from(ctx: ?*anyopaque) *Held {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+
+    fn write(ctx: ?*anyopaque, text: []const u8) void {
+        const system = from(ctx).system;
+        system.write(system.ctx, text);
+    }
+
+    fn readImage(ctx: ?*anyopaque, gpa: Allocator, max: usize, out: *?[]u8) bool {
+        const image = from(ctx).image catch return false;
+        const png = image orelse return true;
+        if (png.len <= max) out.* = gpa.dupe(u8, png) catch return false;
+        return true;
+    }
+
+    fn readFiles(ctx: ?*anyopaque, gpa: Allocator, out: *?[][]u8) bool {
+        const files = from(ctx).files catch return false;
+        var copy: clip.PathList = .{ .gpa = gpa };
+        defer copy.deinit();
+        for (files orelse return true) |path| copy.add(path) catch return false;
+        out.* = copy.take() catch return false;
+        return true;
+    }
+};
 
 /// Ctrl+C, X and A in a text field: copy, cut, select all.
 fn editShortcut(s: *Surface, key: u21) bool {
@@ -142,4 +212,28 @@ test "Linux keyOf maps Insert and keypad Insert/Delete keysyms" {
     try std.testing.expectEqual(@as(?ctx_mod.Key, .delete), keyOf(0xff9f));
     try std.testing.expectEqual(@as(?ctx_mod.Key, null), keyOf(0xffb6));
     try std.testing.expectEqual(@as(?ctx_mod.Key, null), keyOf(0xffb7));
+}
+
+test "a paste's image is held within the app's limit, and wiped" {
+    const Source = struct {
+        fn image(_: ?*anyopaque, gpa: Allocator, max: usize, out: *?[]u8) bool {
+            if (max >= 9) out.* = gpa.dupe(u8, "png bytes") catch return false;
+            return true;
+        }
+    };
+    var watch: @import("../ui/wiping.zig").Watch = .{};
+    const gpa = watch.allocator();
+    var held: Held = .read(gpa, .{ .read_image = Source.image, .image_limit = 9 });
+    var given = held.clipboard();
+    const png = (try given.readImage(std.testing.allocator)).?;
+    defer std.testing.allocator.free(png);
+    try std.testing.expectEqualStrings("png bytes", png);
+    // The view may lower it in the paste's own frame.
+    given.image_limit = 8;
+    try std.testing.expect(try given.readImage(gpa) == null);
+    held.deinit(gpa);
+    try watch.expectWiped();
+    held = .read(gpa, .{ .read_image = Source.image, .image_limit = 8 });
+    defer held.deinit(gpa);
+    try std.testing.expect(try held.image == null);
 }

@@ -81,7 +81,7 @@ pub fn divider(c: *Context) void {
 /// function returns: it may be a buffer that goes with the call (a
 /// `bufPrint` into the stack).
 pub fn text(c: *Context, str: []const u8, style: types.TextStyle) void {
-    textNode(c, c.alloc().dupe(u8, str) catch str, &.{}, style);
+    _ = textNode(c, c.alloc().dupe(u8, str) catch str, &.{}, style);
 }
 
 /// Text whose byte ranges `spans` have colors of their own (ANSI output,
@@ -90,19 +90,23 @@ pub fn text(c: *Context, str: []const u8, style: types.TextStyle) void {
 /// `str` and `spans` are copied into the frame, as `text`'s string is (a
 /// span's `family` is not: it names fonts, and is kept as given).
 pub fn richText(c: *Context, str: []const u8, spans: []const types.Span, style: types.TextStyle) void {
+    _ = richTextNode(c, str, spans, style);
+}
+
+pub fn richTextNode(c: *Context, str: []const u8, spans: []const types.Span, style: types.TextStyle) u32 {
     const a = c.alloc();
-    textNode(c, a.dupe(u8, str) catch str, a.dupe(types.Span, spans) catch spans, style);
+    return textNode(c, a.dupe(u8, str) catch str, a.dupe(types.Span, spans) catch spans, style);
 }
 
 pub fn textf(c: *Context, style: types.TextStyle, comptime fmt: []const u8, args: anytype) void {
     // Formatted into the frame already.
-    textNode(c, c.print(fmt, args), &.{}, style);
+    _ = textNode(c, c.print(fmt, args), &.{}, style);
 }
 
-fn textNode(c: *Context, str: []const u8, spans: []const types.Span, style: types.TextStyle) void {
+fn textNode(c: *Context, str: []const u8, spans: []const types.Span, style: types.TextStyle) u32 {
     const color = style.color orelse c.theme.text;
     const width: types.Length = if (style.wrap) .fill else .auto;
-    _ = c.leaf(.{ .width = width }, .{ .text = .{ .str = str, .style = style, .color = color, .spans = spans } }, null);
+    return c.leaf(.{ .width = width }, .{ .text = .{ .str = str, .style = style, .color = color, .spans = spans } }, null);
 }
 
 pub const IconOptions = struct {
@@ -159,6 +163,17 @@ pub const ImageOptions = struct {
 /// shows large ones asks here, before drawing them.
 pub fn imageLimits(c: *Context, limits: @import("images.zig").Limits) void {
     c.text.images.limits = limits;
+}
+
+/// Wipes every picture this view's window has drawn: decoded pixels, GIF
+/// frames and the atlas (the GPU's copy when the next frame is drawn), for a
+/// sign-out or a lock. One the view still shows is decoded again from its
+/// source, so drop those first; from outside the view, ask for a frame too.
+/// What is on the screen, and sources the app holds, aren't its to wipe.
+pub fn forgetPictures(c: *Context) void {
+    c.text.images.forget();
+    // The last scene has their places in the atlas.
+    c.retain.scroll_scene_ok = false;
 }
 
 /// Whether pictures of a MIME type can be decoded on this system.

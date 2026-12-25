@@ -61,6 +61,7 @@ fn hotPath(c: *Context, h: context.Hit) void {
 /// Whether the pointer is over text that selects (as last painted):
 /// for the cursor when it moves without a frame being drawn.
 pub fn pointerOverText(c: *Context) bool {
+    if (c.hot != 0 and @import("rich_links.zig").textOf(c, c.hot_index) != null) return c.selection.dragging and c.selection.moved;
     for (c.selection.lines.items) |r| if (r.contains(c.input.mouse)) return true;
     return c.selection.dragging;
 }

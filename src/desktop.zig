@@ -3,6 +3,7 @@
 const std = @import("std");
 const objc = @import("objc.zig");
 const open_url = @import("open_url.zig");
+const limits = @import("ui/clipboard.zig");
 
 pub const clipboard = struct {
     /// The clipboard's text, or null when it holds none. Caller frees it.
@@ -23,49 +24,58 @@ pub const clipboard = struct {
     }
 
     /// The image on the clipboard (a screenshot, an image copied from a
-    /// page or an app) as PNG, or null when it holds none. Caller frees it.
+    /// page or an app) as PNG, or null when it holds none within
+    /// `ui/clipboard.zig`'s limits. Caller frees it.
     pub fn readImage(gpa: std.mem.Allocator) !?[]u8 {
+        return readImageWithin(gpa, limits.max_image_bytes);
+    }
+
+    /// As `readImage`, and null for one of more than `max` bytes, as the
+    /// clipboard has it or as PNG.
+    pub fn readImageWithin(gpa: std.mem.Allocator, max: usize) !?[]u8 {
         const pool = objc.Pool.push();
         defer pool.pop();
         const pb = objc.msg(objc.Object, objc.class("NSPasteboard"), "generalPasteboard", .{});
-        if (objc.msg(?objc.Object, pb, "dataForType:", .{objc.nsString("public.png")})) |png| return try dupeData(gpa, png);
+        if (objc.msg(?objc.Object, pb, "dataForType:", .{objc.nsString("public.png")})) |png| {
+            if (try dupePng(gpa, png, max)) |bytes| return bytes;
+        }
         const tiff = objc.msg(?objc.Object, pb, "dataForType:", .{objc.nsString("public.tiff")}) orelse return null;
+        if (objc.msg(objc.NSUInteger, tiff, "length", .{}) > max) return null;
         const rep = objc.msg(?objc.Object, objc.class("NSBitmapImageRep"), "imageRepWithData:", .{tiff}) orelse return null;
+        const pixels = objc.msg(objc.NSInteger, rep, "pixelsWide", .{}) *| objc.msg(objc.NSInteger, rep, "pixelsHigh", .{});
+        if (pixels > limits.max_image_pixels) return null;
         const props = objc.msg(objc.Object, objc.class("NSDictionary"), "dictionary", .{});
         // NSBitmapImageFileTypePNG
         const png = objc.msg(?objc.Object, rep, "representationUsingType:properties:", .{ @as(objc.NSUInteger, 4), props }) orelse return null;
-        return try dupeData(gpa, png);
+        return try dupePng(gpa, png, max);
     }
 
     /// The paths of the files on the clipboard (copied in Finder), or null
-    /// when it holds none. Free with `dialog.freePaths`.
+    /// when it holds none within the limits. Free with `dialog.freePaths`.
     pub fn readFiles(gpa: std.mem.Allocator) !?[][]u8 {
         const pool = objc.Pool.push();
         defer pool.pop();
         const pb = objc.msg(objc.Object, objc.class("NSPasteboard"), "generalPasteboard", .{});
         const classes = objc.msg(objc.Object, objc.class("NSArray"), "arrayWithObject:", .{objc.class("NSURL")});
         const urls = objc.msg(?objc.Object, pb, "readObjectsForClasses:options:", .{ classes, @as(?objc.Object, null) }) orelse return null;
-        const n = objc.msg(objc.NSUInteger, urls, "count", .{});
-        var out: std.ArrayList([]u8) = .empty;
-        errdefer {
-            for (out.items) |p| gpa.free(p);
-            out.deinit(gpa);
-        }
-        for (0..n) |i| {
+        var paths: limits.PathList = .{ .gpa = gpa };
+        defer paths.deinit();
+        for (0..objc.msg(objc.NSUInteger, urls, "count", .{})) |i| {
             const url = objc.msg(objc.Object, urls, "objectAtIndex:", .{i});
             if (!objc.msg(objc.BOOL, url, "isFileURL", .{})) continue;
-            try out.append(gpa, try gpa.dupe(u8, objc.fromNSString(objc.msg(?objc.Object, url, "path", .{}))));
+            const file = objc.fromNSString(objc.msg(?objc.Object, url, "path", .{}));
+            if (file.len > 0) try paths.add(file);
         }
-        if (out.items.len == 0) {
-            out.deinit(gpa);
-            return null;
-        }
-        return try out.toOwnedSlice(gpa);
+        return paths.take();
     }
 
-    fn dupeData(gpa: std.mem.Allocator, data: objc.Object) ![]u8 {
+    /// `data`, if it is a PNG of a size to accept.
+    fn dupePng(gpa: std.mem.Allocator, data: objc.Object, max: usize) !?[]u8 {
         const len = objc.msg(objc.NSUInteger, data, "length", .{});
-        const bytes = objc.msg([*]const u8, data, "bytes", .{});
+        if (len > max) return null;
+        // No bytes at all for empty data.
+        const bytes = objc.msg(?[*]const u8, data, "bytes", .{}) orelse return null;
+        if (!@import("ui/png_decode.zig").validHeader(bytes[0..len])) return null;
         return try gpa.dupe(u8, bytes[0..len]);
     }
 

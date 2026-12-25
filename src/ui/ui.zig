@@ -166,6 +166,7 @@ pub const divider = widgets.divider;
 pub const image = widgets.image;
 pub const imageSize = widgets.imageSize;
 pub const imageLimits = widgets.imageLimits;
+pub const forgetPictures = widgets.forgetPictures;
 pub const imageTypeDecodes = widgets.imageTypeDecodes;
 pub const ImageLimits = @import("images.zig").Limits;
 pub const texture = widgets.texture;
@@ -237,6 +238,9 @@ pub const SvgOptions = widgets.SvgOptions;
 pub const text = widgets.text;
 pub const textf = widgets.textf;
 pub const richText = widgets.richText;
+pub const richTextInteractive = @import("rich_links.zig").richTextInteractive;
+pub const RichTextOptions = @import("rich_links.zig").Options;
+pub const RichTextResult = @import("rich_links.zig").Result;
 pub const Span = types.Span;
 pub const heading = widgets.heading;
 pub const icon = widgets.icon;
@@ -280,6 +284,11 @@ pub const tooltipWith = @import("tooltip.zig").tooltipWith;
 pub const list = @import("list.zig").list;
 pub const ListOptions = @import("list.zig").Options;
 pub const ListRows = @import("list.zig").Rows;
+/// Rows of any height, measured as they come into view: a chat's timeline.
+pub const virtualList = @import("virtual_list.zig").virtualList;
+pub const VirtualList = @import("virtual_list.zig").VirtualList;
+pub const VirtualListOptions = @import("virtual_list.zig").Options;
+pub const VirtualListRows = @import("virtual_list.zig").Rows;
 pub const Tester = @import("tester.zig").Tester;
 pub const TesterOptions = @import("tester.zig").Options;
 pub const TesterShared = @import("tester.zig").Shared;
@@ -385,6 +394,7 @@ test {
     _ = @import("tests_tooltip_parity.zig");
     _ = @import("tests_text_parity.zig");
     _ = @import("tests_glyph_fallback.zig");
+    _ = @import("tests_wrap_tt.zig");
     _ = @import("tests_paint_parity.zig");
     _ = @import("tests_textfield_parity.zig");
     _ = @import("tests_live_theme.zig");
@@ -427,6 +437,7 @@ test {
     _ = @import("tests_dock.zig");
     _ = @import("tests_dock_hooks.zig");
     _ = @import("tests_scroll_api.zig");
+    _ = @import("tests_virtual_list.zig");
     _ = @import("markdown.zig");
     _ = @import("tests_tester_verbs.zig");
     _ = @import("wake_trace.zig");
@@ -465,6 +476,8 @@ test {
     _ = @import("keymap.zig");
     _ = @import("undo.zig");
     _ = @import("tests_cursor.zig");
+    _ = @import("tests_rich_links.zig");
+    _ = @import("tests_selection_copy.zig");
     // CoreText's fast path, on macOS.
     if (!@import("text.zig").portable) {
         _ = @import("shaper.zig");
@@ -501,6 +514,8 @@ test {
     _ = @import("images_room.zig");
     _ = @import("tests_images.zig");
     _ = @import("tests_images_scroll.zig");
+    _ = @import("tests_images_wipe.zig");
+    _ = @import("wiping.zig");
     _ = @import("tests_images_room.zig");
     _ = @import("tests_image_decode.zig");
     if (!@import("text.zig").portable) _ = @import("tests_image_orientation.zig");
@@ -530,6 +545,7 @@ test {
     _ = keys;
     _ = @import("tests_textedit.zig");
     _ = @import("tests_textedit_history.zig");
+    _ = @import("tests_paste.zig");
     _ = @import("undo_offer.zig");
     _ = @import("tests_undo_offer.zig");
     _ = @import("tests_field.zig");

@@ -165,6 +165,12 @@ pub fn editState(c: *Context, id: u64, buffer: *tf.TextBuffer) ?*EditState {
     const entry = c.edits.getOrPut(c.gpa, id) catch return null;
     if (!entry.found_existing) entry.value_ptr.* = .{ .caret = len, .anchor = len };
     const e = entry.value_ptr;
+    // Ids go by position, so another buffer may have had this state before.
+    if (buffer.secret and !e.undo.secret) {
+        e.undo.forget(c.gpa);
+        e.keys.forgetKills();
+    }
+    e.undo.secret = buffer.secret;
     if (c.focus != id or !c.input.window_active or !c.window_focused or e.caret != e.anchor) e.blink = .{};
     if (buffer.want_caret) |at| {
         e.caret = at;

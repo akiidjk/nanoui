@@ -9,6 +9,8 @@ const types = @import("types.zig");
 const gpu = @import("gpu.zig");
 const text_mod = @import("text.zig");
 const text_selection = @import("text_selection.zig");
+const floorBoundary = @import("utf8.zig").floorBoundary;
+const wiping = @import("wiping.zig").wiping;
 
 pub const Point = struct { id: u64, at: usize };
 
@@ -33,9 +35,9 @@ pub const Selection = struct {
     /// Selectable texts in reading order: last frame's, and this one's.
     order: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     next_order: std.AutoHashMapUnmanaged(u64, u32) = .empty,
-    /// The selected text as last painted, for Copy.
+    /// The selected text as last painted, for Copy. It may be private: gone
+    /// from here, it is gone from memory (`wiping`, `forgetText`).
     text: std.ArrayList(u8) = .empty,
-    last_id: u64 = 0,
     /// Where selectable lines were painted, for the pointer's cursor
     /// between frames.
     lines: std.ArrayList(types.Rect) = .empty,
@@ -46,6 +48,8 @@ pub const Selection = struct {
     /// are under it, and the pointer is not on them.
     cover: ?u32 = null,
     cover_seen: bool = false,
+    /// The pointer is on a link in the text: its cursor is the link's.
+    on_link: bool = false,
     /// A finger, not a pointer: a press doesn't select (it may be a scroll),
     /// holding or tapping twice does, and the ends have handles.
     touch: bool = false,
@@ -56,7 +60,7 @@ pub const Selection = struct {
     pub fn deinit(s: *Selection, gpa: std.mem.Allocator) void {
         s.order.deinit(gpa);
         s.next_order.deinit(gpa);
-        s.text.deinit(gpa);
+        s.text.deinit(wiping(&gpa));
         s.lines.deinit(gpa);
         s.selected_lines.deinit(gpa);
     }
@@ -64,8 +68,13 @@ pub const Selection = struct {
     pub fn clear(s: *Selection) void {
         s.anchor = null;
         s.focus = null;
-        s.text.clearRetainingCapacity();
+        s.forgetText();
         s.selected_lines.clearRetainingCapacity();
+    }
+
+    fn forgetText(s: *Selection) void {
+        std.crypto.secureZero(u8, s.text.items);
+        s.text.items.len = 0;
     }
 
     fn before(s: *const Selection, a: Point, b: Point) bool {
@@ -81,8 +90,9 @@ pub const Selection = struct {
         return if (s.before(b, a)) .{ b, a } else .{ a, b };
     }
 
-    /// The selected bytes of text `id` (`len` long), or null.
-    fn range(s: *const Selection, id: u64, len: usize) ?[2]usize {
+    /// The selected bytes of text `id`, or null: whole characters, though
+    /// `str` may not be the text the ends were set in.
+    fn range(s: *const Selection, id: u64, str: []const u8) ?[2]usize {
         var lo = s.anchor orelse return null;
         var hi = s.focus orelse return null;
         if (s.before(hi, lo)) std.mem.swap(Point, &lo, &hi);
@@ -90,23 +100,39 @@ pub const Selection = struct {
         const olo = s.order.get(lo.id) orelse return null;
         const ohi = s.order.get(hi.id) orelse return null;
         if (o < olo or o > ohi) return null;
-        const from = if (o == olo) lo.at else 0;
-        const to = if (o == ohi) hi.at else len;
+        const from = if (o == olo) floorBoundary(str, lo.at) else 0;
+        const to = if (o == ohi) floorBoundary(str, hi.at) else str.len;
         if (to <= from) return null;
         return .{ from, to };
     }
 };
 
-/// Called by paint for each line `[start, end)` of selectable text `id`,
-/// laid out as `lay` at (x, y), `lh` high, in a box spanning `bx`…`bx_end`:
-/// notes where the pointer is, draws the highlight, gathers the text.
-pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, str: []const u8, start: usize, end: usize, lay: text_mod.Layout, x: f32, y: f32, lh: f32, bx: f32, bx_end: f32, clip4: [4]f32) void {
-    _ = index;
+/// Text `id` takes its place in the reading order.
+pub fn note(c: anytype, id: u64) void {
     const s = &c.selection;
     const count: u32 = @intCast(s.next_order.count());
     if (s.next_order.getOrPut(c.gpa, id) catch null) |g| if (!g.found_existing) {
         g.value_ptr.* = count;
     };
+}
+
+/// Called by paint for each selectable text that shows, if only in part:
+/// gathers what is selected of it from its source, so what is copied has
+/// neither the breaks of its wrapping nor gaps where it is scrolled out.
+pub fn gather(c: anytype, id: u64, str: []const u8) void {
+    note(c, id);
+    const s = &c.selection;
+    const r = s.range(id, str) orelse return;
+    if (s.text.items.len > 0) s.text.append(wiping(&c.gpa), '\n') catch {};
+    s.text.appendSlice(wiping(&c.gpa), str[r[0]..r[1]]) catch {};
+}
+
+/// Called by paint for each line `[start, end)` of selectable text `id`,
+/// laid out as `lay` at (x, y), `lh` high, in a box spanning `bx`…`bx_end`:
+/// notes where the pointer is and draws the highlight.
+pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, str: []const u8, start: usize, end: usize, lay: text_mod.Layout, x: f32, y: f32, lh: f32, bx: f32, bx_end: f32, clip4: [4]f32) void {
+    _ = index;
+    const s = &c.selection;
     // Where the pointer finds the line: a little past its box's sides.
     const area: types.Rect = .{ .x = bx - 6, .y = y, .w = bx_end - bx + 12, .h = lh };
     // Under a box drawn over it, the line is not there for the pointer
@@ -128,9 +154,9 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
         s.hit_line = .{ start, end };
         s.hit_str = str;
         // Over text that selects: the text cursor, as over a text field.
-        c.cursor_text = true;
+        if (!s.on_link) c.cursor_text = true;
     } else if (y + lh <= m.y) s.below = .{ .id = id, .at = end };
-    const r = s.range(id, str.len) orelse return;
+    const r = s.range(id, str) orelse return;
     if (s.ordered()) |o| {
         const rect = struct {
             fn f(l: text_mod.Layout, ox: f32, oy: f32, h: f32, at: usize) types.Rect {
@@ -160,9 +186,6 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
             if (visible.w > 0 and visible.h > 0) s.selected_lines.append(c.gpa, visible) catch {};
         }
     }
-    if (s.text.items.len > 0 and s.last_id != 0) s.text.append(c.gpa, '\n') catch {};
-    s.text.appendSlice(c.gpa, str[a..b]) catch {};
-    s.last_id = id;
 }
 
 fn xAt(lay: text_mod.Layout, at: usize) f32 {
@@ -190,7 +213,7 @@ fn indexAt(lay: text_mod.Layout, x: f32, len: usize) usize {
 /// Before paint: the gathered text starts over.
 pub fn beginPaint(c: anytype) void {
     const s = &c.selection;
-    s.text.clearRetainingCapacity();
+    s.forgetText();
     s.lines.clearRetainingCapacity();
     s.selected_lines.clearRetainingCapacity();
     s.next_order.clearRetainingCapacity();
@@ -201,6 +224,7 @@ pub fn beginPaint(c: anytype) void {
     s.below = null;
     s.cover = null;
     s.cover_seen = false;
+    s.on_link = false;
     s.start_rect = null;
     s.end_rect = null;
     if (c.hot != 0) {
@@ -209,6 +233,11 @@ pub fn beginPaint(c: anytype) void {
         } else for (c.nodes.items, 0..) |n, i| if (n.id == c.hot) {
             s.cover = @intCast(i);
             break;
+        };
+        // A link is part of its text, not over it.
+        if (s.cover) |k| if (@import("rich_links.zig").textOf(c, k)) |t| {
+            s.cover = t;
+            s.on_link = true;
         };
     }
 }
@@ -229,15 +258,15 @@ pub fn afterPaint(c: anytype) void {
                 const hl = s.hit_line.?;
                 s.anchor = .{ .id = h.id, .at = hl[0] };
                 s.focus = .{ .id = h.id, .at = hl[1] };
-                s.text.clearRetainingCapacity();
-                s.text.appendSlice(c.gpa, s.hit_str[hl[0]..hl[1]]) catch {};
+                s.forgetText();
+                s.text.appendSlice(wiping(&c.gpa), s.hit_str[hl[0]..hl[1]]) catch {};
                 c.animating = true;
             } else if (c.input.click_count == 2 and s.hit_word != null) {
                 const hw = s.hit_word.?;
                 s.anchor = .{ .id = h.id, .at = hw[0] };
                 s.focus = .{ .id = h.id, .at = hw[1] };
-                s.text.clearRetainingCapacity();
-                s.text.appendSlice(c.gpa, s.hit_str[hw[0]..hw[1]]) catch {};
+                s.forgetText();
+                s.text.appendSlice(wiping(&c.gpa), s.hit_str[hw[0]..hw[1]]) catch {};
                 c.animating = true;
             } else {
                 s.anchor = h;
@@ -255,6 +284,57 @@ pub fn afterPaint(c: anytype) void {
         };
     }
     if (!c.input.down) s.dragging = false;
-    // While selecting, the text cursor wherever the pointer goes.
-    if (s.dragging) c.cursor_text = true;
+    // While selecting, the text cursor wherever the pointer goes; a press
+    // on a link selects once it moves.
+    if (s.dragging and (s.moved or !s.on_link)) c.cursor_text = true;
+}
+
+/// The `len` bytes of selected text there were are zeros: a safe build may
+/// overwrite them too, with something else.
+fn expectNoText(s: *const Selection, len: usize) !void {
+    try std.testing.expectEqual(0, s.text.items.len);
+    try std.testing.expect(len > 0 and std.mem.allEqual(u8, s.text.allocatedSlice()[0..len], 0));
+}
+
+test "selected text is wiped when it grows, is cleared and is freed" {
+    const words: [40][29]u8 = @splat("correct horse battery staple ".*);
+    const secret = std.mem.asBytes(&words);
+    var watch: @import("wiping.zig").Watch = .{ .at_least = 512 };
+    var c: struct { gpa: std.mem.Allocator, selection: Selection = .{} } = .{ .gpa = watch.allocator() };
+    const s = &c.selection;
+    for (0..4) |id| try s.order.put(c.gpa, id, @intCast(id));
+    s.anchor = .{ .id = 0, .at = 0 };
+    s.focus = .{ .id = 3, .at = secret.len };
+    for (0..4) |id| gather(&c, id, secret);
+    try std.testing.expectEqual(4 * secret.len + 3, s.text.items.len);
+    try watch.expectWiped();
+    s.clear();
+    try expectNoText(s, 4 * secret.len + 3);
+    s.focus = .{ .id = 3, .at = secret.len };
+    s.anchor = .{ .id = 0, .at = 0 };
+    gather(&c, 0, secret);
+    s.deinit(c.gpa);
+    try watch.expectWiped();
+}
+
+test "a paint wipes the text the last one gathered" {
+    const ui = @import("ui.zig");
+    const Page = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            ui.column(c, .{ .selectable = true });
+            defer ui.end(c);
+            ui.text(c, "correct horse battery", .{});
+        }
+    };
+    var p: Page = .{};
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&p, Page.view), .{});
+    defer t.deinit();
+    t.settle(1);
+    const r = t.findText("correct horse battery").?;
+    t.doubleClick(r.x + r.w / 2, r.y + r.h / 2);
+    try std.testing.expect(std.mem.find(u8, t.ctx.selection.text.items, "horse") != null);
+    const len = t.ctx.selection.text.items.len;
+    beginPaint(&t.ctx);
+    try expectNoText(&t.ctx.selection, len);
 }

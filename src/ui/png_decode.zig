@@ -147,6 +147,7 @@ fn parse(gpa: std.mem.Allocator, bytes: []const u8, comptime check_only: bool) E
 
     var input: std.Io.Reader = .fixed(idat.items);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
+    defer std.crypto.secureZero(u8, &window);
     var z: std.compress.flate.Decompress = .init(&input, .zlib, &window);
     if (check_only) {
         for (passes[0..pass_count]) |sub| {

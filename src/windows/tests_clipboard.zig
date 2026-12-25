@@ -134,6 +134,12 @@ test "Windows clipboard prefers original PNG then falls back to a DIB" {
     const decoded = try png.decode(gpa, converted);
     defer decoded.deinit(gpa);
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 255 }, decoded.bgra);
+    // The app's limit is for the bitmap, and for the PNG it becomes.
+    for ([_]usize{ 43, 44 }) |max| try testing.expect(try clipboard.readImageWithin(gpa, max) == null);
+    var watch: @import("../ui/wiping.zig").Watch = .{};
+    const within = (try clipboard.readImageWithin(watch.allocator(), converted.len)) orelse return error.NoImage;
+    try testing.expectEqual(0, watch.unwiped);
+    watch.allocator().free(within);
 }
 
 test "Windows clipboard rejects a large invalid PNG before allocating a copy" {
@@ -206,6 +212,30 @@ test "Windows clipboard Ctrl+V respects view shortcuts, undo, multiline and pass
     const text = (try clipboard.readText(gpa)) orelse return error.NoText;
     defer gpa.free(text);
     try testing.expectEqualStrings("aone\ntwo\nthree", text);
+}
+
+test "Windows clipboard Ctrl+V with only an image reaches the view, in a field or without one" {
+    try isolated();
+    const app = try makeApp();
+    defer app.destroy();
+    var editor: Editor = .{ .claim = false };
+    defer editor.buf.deinit();
+    const win = try app.newWindow(.{ .visible = false, .width = 300, .height = 150, .content = .{ .view = .init(&editor, Editor.view) } });
+    const s = win.surface.?;
+    editor.buf.focus();
+    s.frame();
+    var pixels = [_]u8{ 255, 0, 0, 255 };
+    const bytes = try png.encode(gpa, .{ .bytes = &pixels, .width = 1, .height = 1 });
+    defer gpa.free(bytes);
+    try setImages(bytes);
+    for ([_]bool{ false, true }) |bare| {
+        editor.bare = bare;
+        s.frame();
+        try ctrl(s, 'V');
+        gpa.free(editor.image orelse return error.NoImage);
+        editor.image = null;
+        try testing.expectEqualStrings("", editor.buf.text());
+    }
 }
 
 test "Windows clipboard reads CF_DIBV5 alpha through the native API" {
