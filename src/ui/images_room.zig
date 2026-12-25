@@ -243,6 +243,7 @@ fn repack(im: *Images, ev: Evict) void {
         var ke = l.ke;
         ke.entry = im.pack(d, at) catch continue;
         ke.at = .{ at[0], at[1], d.w, d.h };
+        ke.step = 0;
         im.entries.put(im.gpa, l.sk, ke) catch continue;
     }
 }

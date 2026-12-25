@@ -225,6 +225,15 @@ pub const Surface = struct {
     fn onLater(data: ?*anyopaque) callconv(.c) c_int {
         const self: *Surface = @ptrCast(@alignCast(data));
         self.later = 0;
+        const c = &self.ctx;
+        if (c.frame_in != c.frame_in_hidden) {
+            // A GIF's next frame comes with the display's beat, which GTK stops
+            // for a window nobody sees; what the view asked for still comes.
+            if (self.tick == 0) self.tick = gtk.api.gtk_widget_add_tick_callback(self.area, onTick, self, null);
+            if (c.frame_in_hidden) |wait| self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, (wait - c.frame_in.?) * 1000)), onLater, self);
+            c.frame_in = c.frame_in_hidden;
+            return 0;
+        }
         self.frame();
         return 0;
     }

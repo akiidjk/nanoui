@@ -130,6 +130,7 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     }
     const t2 = now();
     ts.images.reset_during_frame = false;
+    ts.images.clock = if (c.reduce_motion or c.reduced_motion) null else time;
     selection.beginPaint(c);
     paint.paint(c, instances);
     c.work.paints += 1;
@@ -155,6 +156,8 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     c.finish();
     // A nested burst may outlive the build-pass budget: wake another frame.
     if (c.input.pendingKeys()) c.animating = true;
+    c.frame_in_hidden = c.frame_in;
+    if (ts.images.next_in) |wait| c.frameIn(wait);
     c.stats.retained = false;
     retain.store(c, instances, theme);
     return .{ .hot_changed = c.hot != hot_before };

@@ -61,6 +61,7 @@ pub const Renderer = struct {
     atlas_generation: u64 = std.math.maxInt(u64),
     images: u32 = 0,
     images_generation: u64 = std.math.maxInt(u64),
+    images_size: u32 = 0,
     frame: Target = .{},
     groups: std.ArrayList(Target) = .empty,
     group_texture: u32 = 0,
@@ -143,8 +144,16 @@ pub const Renderer = struct {
         }
         if (pictures.size > 0 and pictures_generation != r.images_generation) {
             const s: i32 = @intCast(pictures.size);
-            g.glDeleteTextures(1, &r.images);
-            r.images = newTexture(gl.RGBA8, s, s, r.bgra(), pictures.pixels.ptr, gl.LINEAR);
+            if (pictures.size == r.images_size and pictures.fresh_from == r.images_generation) {
+                // Only the rows that changed: a GIF writes a few every frame.
+                const y, const end = pictures.fresh;
+                g.glBindTexture(gl.TEXTURE_2D, r.images);
+                if (end > y) g.glTexSubImage2D(gl.TEXTURE_2D, 0, 0, @intCast(y), s, @intCast(end - y), r.bgra(), gl.UNSIGNED_BYTE, pictures.pixels[@as(usize, y) * pictures.size * 4 ..].ptr);
+            } else {
+                g.glDeleteTextures(1, &r.images);
+                r.images = newTexture(gl.RGBA8, s, s, r.bgra(), pictures.pixels.ptr, gl.LINEAR);
+                r.images_size = pictures.size;
+            }
             r.images_generation = pictures_generation;
         }
     }
