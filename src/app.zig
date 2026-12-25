@@ -237,7 +237,7 @@ pub const App = struct {
         self.windows.deinit(self.gpa);
         self.services.deinit(self.gpa);
         self.events.deinit(self.gpa);
-        for (self.trays.items) |t| t.destroy();
+        while (self.trays.items.len > 0) self.trays.items[self.trays.items.len - 1].destroy();
         self.trays.deinit(self.gpa);
         if (self.main_menu) |m| m.destroy();
         if (self.dock_menu) |m| m.destroy();
@@ -435,9 +435,10 @@ pub const App = struct {
     pub fn newTray(self: *App, opts: tray_mod.Options) !*tray_mod.Tray {
         // Headless runs (snapshots, scripts, tests) keep out of the menu bar.
         if (self.flags.hidden) return error.Hidden;
+        try self.trays.ensureUnusedCapacity(self.gpa, 1);
         const t = try tray_mod.Tray.create(self.gpa, self.options.name, opts);
-        errdefer t.destroy();
-        try self.trays.append(self.gpa, t);
+        t.list = &self.trays;
+        self.trays.appendAssumeCapacity(t);
         return t;
     }
 
