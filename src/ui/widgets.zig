@@ -165,6 +165,17 @@ pub fn imageLimits(c: *Context, limits: @import("images.zig").Limits) void {
     c.text.images.limits = limits;
 }
 
+/// Wipes every picture this view's window has drawn: decoded pixels, GIF
+/// frames and the atlas (the GPU's copy when the next frame is drawn), for a
+/// sign-out or a lock. One the view still shows is decoded again from its
+/// source, so drop those first; from outside the view, ask for a frame too.
+/// What is on the screen, and sources the app holds, aren't its to wipe.
+pub fn forgetPictures(c: *Context) void {
+    c.text.images.forget();
+    // The last scene has their places in the atlas.
+    c.retain.scroll_scene_ok = false;
+}
+
 /// Whether pictures of a MIME type can be decoded on this system.
 pub fn imageTypeDecodes(mime: []const u8) bool {
     return @import("images.zig").decodes(mime);

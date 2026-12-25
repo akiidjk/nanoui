@@ -15,6 +15,7 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const gpu = @import("gpu.zig");
 const decode = @import("images_decode.zig");
+const wiping = @import("wiping.zig").wiping;
 const room = @import("images_room.zig");
 const svg_cache = @import("images_svg.zig");
 const anim = @import("images_anim.zig");
@@ -51,8 +52,9 @@ pub const Decoded = struct {
         return .{ .bgra = d.bgra, .width = d.w, .height = d.h };
     }
 
+    /// Wipes it first: it may be private.
     pub fn deinit(d: Decoded, gpa: std.mem.Allocator) void {
-        gpa.free(d.bgra);
+        wiping(&gpa).free(d.bgra);
     }
 };
 
@@ -193,9 +195,14 @@ pub const Images = struct {
     fresh: [2]u32 = .{ 0, 0 },
     fresh_from: u64 = 0,
 
+    /// Where pixels come from, and go back to wiped.
+    pub fn pixelGpa(im: *const Images) std.mem.Allocator {
+        return wiping(&im.gpa);
+    }
+
     pub fn deinit(im: *Images) void {
-        if (im.pixels.len > 0) im.gpa.free(im.pixels);
-        im.anims.deinit(im.gpa);
+        im.pixelGpa().free(im.pixels);
+        im.anims.deinit(im.pixelGpa());
         im.headers.deinit(im.gpa);
         im.entries.deinit(im.gpa);
         im.shelves.deinit(im.gpa);
@@ -203,13 +210,13 @@ pub const Images = struct {
         im.pending.deinit(im.gpa);
         im.svgs.deinit(im.gpa);
         im.svg_by_base.deinit(im.gpa);
-        im.svg_scratch.deinit(im.gpa);
+        im.svg_scratch.deinit(im.pixelGpa());
         im.trimDecoded();
         im.decoded.deinit(im.gpa);
     }
 
     pub fn trimDecoded(im: *Images) void {
-        for (im.decoded.values()) |d| if (d) |x| im.gpa.free(x.bgra);
+        for (im.decoded.values()) |d| if (d) |x| x.deinit(im.gpa);
         im.decoded.clearRetainingCapacity();
         im.kept_bytes = 0;
     }
@@ -252,15 +259,15 @@ pub const Images = struct {
         const d: ?Decoded = switch (src) {
             .apple_glyph => |r| if (!portable) blk: {
                 if (@max(r.width, r.height) > sk.side) break :blk null;
-                const bgra = r.draw(im.gpa) catch break :blk null;
+                const bgra = r.draw(im.pixelGpa()) catch break :blk null;
                 break :blk .{ .width = r.width, .height = r.height, .w = r.width, .h = r.height, .bgra = bgra };
             } else null,
-            .encoded => |bytes| if (im.svgs.get(sk.key)) |spec| svg_cache.drawSvg(im.gpa, &im.svg_scratch, bytes, spec) catch null else decode.load(im.gpa, bytes, sk.side) catch null,
+            .encoded => |bytes| if (im.svgs.get(sk.key)) |spec| svg_cache.drawSvg(im.pixelGpa(), &im.svg_scratch, bytes, spec) catch null else decode.load(im.gpa, bytes, sk.side) catch null,
             .pixels => |p| if (decode.pixelsOk(p)) decode.loadPixels(im.gpa, p, sk.side) catch null else null,
         };
         if (d) |x| im.kept_bytes += x.bgra.len;
         im.decoded.put(im.gpa, sk, d) catch {
-            if (d) |x| im.gpa.free(x.bgra);
+            if (d) |x| x.deinit(im.gpa);
             return null;
         };
         // Over budget: the oldest go (not this one); they decode again if
@@ -271,7 +278,7 @@ pub const Images = struct {
                 // What's in the atlas stays there; only packing it again
                 // would need it decoded again.
                 im.kept_bytes -= x.bgra.len;
-                im.gpa.free(x.bgra);
+                x.deinit(im.gpa);
                 im.decoded.orderedRemoveAt(i);
             } else i += 1;
         }
@@ -294,6 +301,32 @@ pub const Images = struct {
     /// The atlas as the CPU renderer reads it.
     pub fn pictures(im: *const Images) @import("raster.zig").Pictures {
         return .{ .pixels = im.pixels, .size = if (im.pixels.len > 0) im.side else 0, .fresh = im.fresh, .fresh_from = im.fresh_from };
+    }
+
+    /// Wipes every picture (`ui.forgetPictures`), at any time but in the
+    /// middle of a paint: one drawn again is made again from its source. The
+    /// GPU's copy of `pixels` goes when that is copied again.
+    pub fn forget(im: *Images) void {
+        im.anims.deinit(im.pixelGpa());
+        im.anims = .{};
+        im.trimDecoded();
+        im.svg_scratch.deinit(im.pixelGpa());
+        im.svg_scratch = .{};
+        if (im.sink) |sk| {
+            if (im.generation > 0) {
+                if (sk.reuse) |reuse| reuse(sk.ctx);
+                const blank: [128 * 128 * 4]u8 = @splat(0);
+                var y: u32 = 0;
+                while (y < im.side) : (y += 128) {
+                    var x: u32 = 0;
+                    while (x < im.side) : (x += 128) sk.upload(sk.ctx, x, y, @min(128, im.side - x), @min(128, im.side - y), &blank, im.side);
+                }
+            }
+        } else {
+            std.crypto.secureZero(u8, im.pixels);
+            im.dirty = .{ 0, im.side };
+        }
+        im.invalidateAtlas();
     }
 
     pub fn invalidateAtlas(im: *Images) void {

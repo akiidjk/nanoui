@@ -315,6 +315,7 @@ pub fn drawFrame(bytes: []const u8, f: Frame, sink: anytype) bool {
     var prefix: [max_codes]u16 = undefined;
     var suffix: [max_codes]u8 = undefined;
     var stack: [max_codes + 1]u8 = undefined;
+    defer std.crypto.secureZero(u8, &stack);
 
     var reader: CodeReader = .{ .bytes = bytes, .at = f.data + 1 };
     var avail = clear + 2;

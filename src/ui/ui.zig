@@ -166,6 +166,7 @@ pub const divider = widgets.divider;
 pub const image = widgets.image;
 pub const imageSize = widgets.imageSize;
 pub const imageLimits = widgets.imageLimits;
+pub const forgetPictures = widgets.forgetPictures;
 pub const imageTypeDecodes = widgets.imageTypeDecodes;
 pub const ImageLimits = @import("images.zig").Limits;
 pub const texture = widgets.texture;
@@ -513,6 +514,7 @@ test {
     _ = @import("images_room.zig");
     _ = @import("tests_images.zig");
     _ = @import("tests_images_scroll.zig");
+    _ = @import("tests_images_wipe.zig");
     _ = @import("wiping.zig");
     _ = @import("tests_images_room.zig");
     _ = @import("tests_image_decode.zig");

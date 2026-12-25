@@ -163,6 +163,7 @@ pub const State = struct {
 
 /// Ends a paint for the pictures that move, those the atlas has.
 pub fn update(im: *Images) void {
+    const gpa = im.pixelGpa();
     const s = &im.anims;
     for (im.drawn.items) |d| if (s.players.getPtr(d.sk.key)) |p| {
         p.last_frame = im.frame;
@@ -181,9 +182,9 @@ pub fn update(im: *Images) void {
         const now = im.clock orelse {
             // Reduce Motion: the first frame, which is what was packed.
             if (ke.step == 0) continue;
-            const p = s.get(im.gpa, d.sk.key, bytes, im.frame, 0) orelse continue;
+            const p = s.get(gpa, d.sk.key, bytes, im.frame, 0) orelse continue;
             if (p.player.index != 0) {
-                p.player.restart(im.gpa, bytes) catch continue;
+                p.player.restart(gpa, bytes) catch continue;
                 p.player.replayed = 0;
                 p.due = 0;
                 p.step = s.nextStep();
@@ -200,8 +201,8 @@ pub fn update(im: *Images) void {
             if (!s.stills.contains(d.sk.key)) ask(im, min_wait);
             continue;
         }
-        const p = s.get(im.gpa, d.sk.key, bytes, im.frame, now) orelse continue;
-        s.advance(im.gpa, p, bytes, now);
+        const p = s.get(gpa, d.sk.key, bytes, im.frame, now) orelse continue;
+        s.advance(gpa, p, bytes, now);
         show(im, ke, p);
         if (p.due) |due| ask(im, @max(due - now, min_wait));
     }
@@ -224,8 +225,9 @@ fn show(im: *Images, ke: *images.KeptEntry, p: *const Playing) void {
     if (w == from.width and h == from.height) {
         im.write(canvas, ke.at, true);
     } else {
-        const scaled = im.gpa.alloc(u8, @as(usize, w) * h * 4) catch return;
-        defer im.gpa.free(scaled);
+        const gpa = im.pixelGpa();
+        const scaled = gpa.alloc(u8, @as(usize, w) * h * 4) catch return;
+        defer gpa.free(scaled);
         decode.scale(scaled, w, h, canvas, from.width, from.height);
         im.write(scaled, ke.at, true);
     }

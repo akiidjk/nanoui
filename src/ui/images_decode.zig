@@ -8,6 +8,7 @@ const build_options = @import("build_options");
 const png_decode = @import("png_decode.zig");
 const jpeg_decode = @import("jpeg_decode.zig");
 const gif_decode = @import("gif_decode.zig");
+const wiping = @import("wiping.zig").wiping;
 const images = @import("images.zig");
 const Info = images.Info;
 const Decoded = images.Decoded;
@@ -64,8 +65,10 @@ const Raw = struct { width: u32, height: u32, bgra: []u8 };
 /// and no larger than `side` pixels on its longer side. Safe on any thread
 /// (`ui.decodeImage`): ImageIO and CoreGraphics objects are made per call and
 /// the portable decoders keep no state. `gpa` is used from the calling thread.
-/// Bytes that are no picture, and one over 64 megapixels, are errors.
-pub fn load(gpa: std.mem.Allocator, bytes: []const u8, side: u32) !Decoded {
+/// Bytes that are no picture, and one over 64 megapixels, are errors. What it
+/// needed on the way is wiped, as `Decoded.deinit` wipes the picture.
+pub fn load(caller: std.mem.Allocator, bytes: []const u8, side: u32) !Decoded {
+    const gpa = wiping(&caller);
     if (!portable) {
         const f = try imageio.decodeFit(gpa, bytes, side);
         return .{ .width = f.width, .height = f.height, .w = f.w, .h = f.h, .bgra = f.bgra };
@@ -90,7 +93,8 @@ pub fn pixelsOk(p: Source.Pixels) bool {
 }
 
 /// Copies rows apart from their stride, then scales to the requested side.
-pub fn loadPixels(gpa: std.mem.Allocator, p: Source.Pixels, side: u32) !Decoded {
+pub fn loadPixels(caller: std.mem.Allocator, p: Source.Pixels, side: u32) !Decoded {
+    const gpa = wiping(&caller);
     const w: usize = p.width;
     const h: usize = p.height;
     const stride: usize = if (p.stride == 0) w * 4 else p.stride;

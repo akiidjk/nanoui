@@ -43,7 +43,7 @@ pub fn dropDecodedSvg(im: *images.Images, k: u64) void {
     if (im.decoded.fetchOrderedRemove(sk)) |kv| {
         if (kv.value) |x| {
             im.kept_bytes -= x.bgra.len;
-            im.gpa.free(x.bgra);
+            x.deinit(im.gpa);
         }
     }
 }
