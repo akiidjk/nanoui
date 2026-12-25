@@ -526,6 +526,9 @@ pub const Context = struct {
     pub const a11yPress = hooks.a11yPress;
     pub const a11yRevealText = hooks.a11yRevealText;
     pub const shortcut = hooks.shortcut;
+    /// What a paste without text brought (`clipboard.zig`).
+    pub const pasteImage = @import("clipboard.zig").pasteImage;
+    pub const pasteFiles = @import("clipboard.zig").pasteFiles;
     /// The Edit menu's Undo and Redo for the view's own steps (`undo_offer.zig`).
     pub const offerUndo = @import("undo_offer.zig").offerUndo;
     pub const undoItem = @import("undo_offer.zig").undoItem;

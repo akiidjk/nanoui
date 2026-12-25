@@ -36,6 +36,7 @@ const View = @import("ui.zig").View;
 const platform = @import("../platform.zig");
 const runFor = platform.runFor;
 const script = @import("tester_script.zig");
+const clip = @import("clipboard.zig");
 
 pub const Options = struct {
     width: f32 = 480,
@@ -75,6 +76,10 @@ pub const Tester = struct {
     dt: f32 = 1.0 / 60.0,
     /// What copy and cut wrote: tests never touch the system's clipboard.
     clipboard: std.ArrayList(u8) = .empty,
+    /// The image (PNG bytes) and the file paths `paste` finds on that
+    /// clipboard, beside its text. The test's own: borrowed, never freed.
+    clipboard_image: ?[]const u8 = null,
+    clipboard_files: []const []const u8 = &.{},
     /// The simulated clock, advanced by `dt` each frame.
     time: f64 = 0,
     /// The app's own script steps (`cmd:…`), tried after nanoui's.
@@ -136,7 +141,7 @@ pub const Tester = struct {
         };
         t.text.setScale(opts.scale);
         t.ctx = .init(gpa, t.text);
-        t.ctx.clipboard = .{ .ctx = t, .write = clipWrite };
+        t.ctx.clipboard = .{ .ctx = t, .write = clipWrite, .read_image = clipImage, .read_files = clipFiles };
         t.ctx.waker = .{ .ctx = t, .wake = wakeFrom };
         t.frame();
     }
@@ -157,6 +162,22 @@ pub const Tester = struct {
         const t: *Tester = @ptrCast(@alignCast(ctx));
         t.clipboard.clearRetainingCapacity();
         t.clipboard.appendSlice(t.gpa, text_) catch {};
+    }
+
+    fn clipImage(ctx: ?*anyopaque, gpa: std.mem.Allocator, out: *?[]u8) bool {
+        const t: *Tester = @ptrCast(@alignCast(ctx));
+        const png = t.clipboard_image orelse return true;
+        if (png.len <= clip.max_image_bytes) out.* = gpa.dupe(u8, png) catch return false;
+        return true;
+    }
+
+    fn clipFiles(ctx: ?*anyopaque, gpa: std.mem.Allocator, out: *?[][]u8) bool {
+        const t: *Tester = @ptrCast(@alignCast(ctx));
+        var paths: clip.PathList = .{ .gpa = gpa };
+        defer paths.deinit();
+        for (t.clipboard_files) |path| paths.add(path) catch return false;
+        out.* = paths.take() catch return false;
+        return true;
     }
 
     pub fn deinit(t: *Tester) void {
@@ -314,6 +335,25 @@ pub const Tester = struct {
         t.frame();
         t.ctx.input.shortcut = null;
         return t.ctx.shortcut_taken;
+    }
+
+    /// Ctrl+V (⌘V on the Mac) as a window has it: offered to the view, then
+    /// the clipboard's text into the focused field, or, without text, a
+    /// frame where `Context.pasteImage` and `pasteFiles` answer.
+    pub fn paste(t: *Tester) void {
+        const c = &t.ctx;
+        const target = if (c.focused_text) |f| f.id else 0;
+        const v: ctx_mod.Shortcut = .{ .key = 'v', .cmd = true };
+        if (t.shortcut(v.native())) return;
+        if (t.clipboard.items.len == 0) {
+            c.input.paste_no_text = true;
+            return t.frame();
+        }
+        if (target == 0 or c.focus != target) return;
+        const copy = t.gpa.dupe(u8, t.clipboard.items) catch return;
+        defer t.gpa.free(copy);
+        c.paste_op = true;
+        t.textOps(&.{.{ .insert = clip.normalizePaste(copy, c.focused_multiline) }});
     }
 
     /// Chooses the Edit menu's Undo or Redo, as the Mac's `undo:` and

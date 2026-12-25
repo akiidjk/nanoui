@@ -13,7 +13,8 @@ pub const Options = struct {
     size: f32 = 14,
     weight: types.Weight = .regular,
     mono: bool = false,
-    /// Shows bullets instead of the text, and keeps it off the clipboard.
+    /// Shows bullets instead of the text, and keeps it off the clipboard and
+    /// out of the undo history, which a field that was ever one goes without.
     password: bool = false,
     /// Underlines misspelled words while it has the keyboard, and tells
     /// screen readers of them (checked on macOS). Off: for names, code and

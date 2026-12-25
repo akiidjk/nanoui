@@ -4,6 +4,7 @@ const std = @import("std");
 const w = @import("win32.zig");
 const open = @import("clipboard_open.zig").open;
 const image = @import("clipboard_image.zig");
+const limits = @import("../ui/clipboard.zig");
 const png_decoder = @import("../ui/png_decode.zig");
 const Allocator = std.mem.Allocator;
 const Pixels = @import("../ui/gpu.zig").Pixels;
@@ -104,25 +105,18 @@ pub fn readFiles(gpa: Allocator) !?[][]u8 {
     if (!validDrop(drop.bytes)) return null;
     const hdrop: w.HDROP = @ptrCast(drop.mem);
     const count = w.DragQueryFileW(hdrop, 0xffff_ffff, null, 0);
-    var paths: std.ArrayList([]u8) = .empty;
-    defer {
-        for (paths.items) |path| gpa.free(path);
-        paths.deinit(gpa);
-    }
+    var paths: limits.PathList = .{ .gpa = gpa };
+    defer paths.deinit();
     for (0..count) |i| {
+        if (paths.too_large) break;
         const path = try @import("drop_files.zig").readPath(gpa, hdrop, @intCast(i)) orelse continue;
+        defer gpa.free(path);
         switch (std.fs.path.getWin32PathType(u8, path)) {
-            .drive_absolute, .unc_absolute, .local_device => {},
-            else => {
-                gpa.free(path);
-                continue;
-            },
+            .drive_absolute, .unc_absolute, .local_device => try paths.add(path),
+            else => {},
         }
-        errdefer gpa.free(path);
-        try paths.append(gpa, path);
     }
-    if (paths.items.len == 0) return null;
-    return try paths.toOwnedSlice(gpa);
+    return paths.take();
 }
 
 /// Copy the first available format, then release the clipboard before
@@ -145,9 +139,10 @@ pub fn readImage(gpa: Allocator) !?[]u8 {
             defer raw.release();
             sequence = changeCount();
             if (kind == png and !png_decoder.validHeader(raw.bytes)) continue;
-            // Bound the snapshot before parsing. Allow 16-bit RGBA plus
-            // a filter byte per pixel for a single-column PNG.
-            if (raw.bytes.len > image.max_pixels * 9) continue;
+            // Bound the snapshot before parsing: a PNG as it will be given,
+            // a bitmap by the pixels it can have, whatever their depth.
+            const max: usize = if (kind == png) limits.max_image_bytes else image.max_pixels * 9;
+            if (raw.bytes.len > max) continue;
             break :copy try gpa.dupe(u8, raw.bytes);
         };
         if (kind == png) {
@@ -163,7 +158,10 @@ pub fn readImage(gpa: Allocator) !?[]u8 {
         if (try image.dibPixels(gpa, bytes)) |px| break px;
     } else return null;
     defer pixels.deinit(gpa);
-    return try @import("../ui/png.zig").encode(gpa, pixels);
+    const encoded = try @import("../ui/png.zig").encode(gpa, pixels);
+    if (encoded.len <= limits.max_image_bytes) return encoded;
+    gpa.free(encoded);
+    return null;
 }
 
 const Bitmap = extern struct {

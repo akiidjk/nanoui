@@ -18,12 +18,14 @@ const Snap = struct {
     }
 
     fn set(s: *Snap, gpa: std.mem.Allocator, bytes: []const u8, caret: usize) !void {
-        s.bytes = try gpa.realloc(s.bytes, bytes.len);
-        @memcpy(s.bytes, bytes);
-        s.caret = @min(caret, bytes.len);
+        // Not `realloc`, which can leave the old text behind in freed memory.
+        const copy = try gpa.dupe(u8, bytes);
+        s.deinit(gpa);
+        s.* = .{ .bytes = copy, .caret = @min(caret, bytes.len) };
     }
 
     fn deinit(s: *Snap, gpa: std.mem.Allocator) void {
+        std.crypto.secureZero(u8, s.bytes);
         gpa.free(s.bytes);
         s.* = .{};
     }
@@ -40,6 +42,8 @@ pub const History = struct {
     group: bool = false,
     /// Undo or redo ran in this event: nothing to record after it.
     restored: bool = false,
+    /// The field is or was a password field (`forget`): nothing is recorded.
+    secret: bool = false,
 
     fn slot(h: *History, i: usize) *Snap {
         return &h.snaps[(h.first + i) % depth];
@@ -47,7 +51,14 @@ pub const History = struct {
 
     pub fn deinit(h: *History, gpa: std.mem.Allocator) void {
         h.discardAfter(gpa, 0);
-        h.* = .{};
+        h.* = .{ .secret = h.secret };
+    }
+
+    /// Wipes what is recorded, and records nothing from here on: a password
+    /// field's text is in no snapshot, even while a "Show" button reveals it.
+    pub fn forget(h: *History, gpa: std.mem.Allocator) void {
+        h.secret = true;
+        h.deinit(gpa);
     }
 
     fn discardAfter(h: *History, gpa: std.mem.Allocator, keep: usize) void {
@@ -76,6 +87,7 @@ pub const History = struct {
     /// the app set since).
     pub fn begin(h: *History, gpa: std.mem.Allocator, text: []const u8, caret: usize) void {
         h.restored = false;
+        if (h.secret) return;
         if (h.count == 0 or !std.mem.eql(u8, h.slot(h.at).text(), text)) {
             h.push(gpa, text, caret);
             h.group = false;
@@ -84,7 +96,7 @@ pub const History = struct {
 
     /// After an event: records the change, joining a run of typing.
     pub fn commit(h: *History, gpa: std.mem.Allocator, text: []const u8, caret: usize, changed: bool, typing: bool) void {
-        if (h.restored) return;
+        if (h.restored or h.secret) return;
         if (!changed) {
             if (h.count > 0 and caret != h.slot(h.at).caret) h.group = false;
             return;

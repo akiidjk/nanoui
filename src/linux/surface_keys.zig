@@ -83,13 +83,13 @@ pub fn keyPress(s: *Surface, keyval: c_uint, state: c_uint, e: ?*gtk.Event) bool
         if (ctrl and s.ctx.focused_text != null and editShortcut(s, base)) return true;
         // Let the view claim a rich paste even when there is a text
         // representation too. Never redirect it to a newly focused field.
-        const target = if (s.ctx.focused_text) |f| f.id else null;
+        const target = fieldId(s);
         s.ctx.shortcut_taken = false;
         in.shortcut = sc;
         s.frame();
         in.shortcut = null;
         if (s.ctx.shortcut_taken) return true;
-        if (ctrl and !alt and base == 'v') return paste(s, target orelse return false);
+        if (ctrl and !alt and base == 'v') return paste(s, target);
     }
     if (key) |k| {
         in.key = k;
@@ -100,8 +100,14 @@ pub fn keyPress(s: *Surface, keyval: c_uint, state: c_uint, e: ?*gtk.Event) bool
     return ime.keyAfter(s, if (editing) null else e, cp);
 }
 
-fn paste(s: *Surface, target: u64) bool {
-    if (s.paste_waiter != null or s.in_frame or s.ctx.focus != target) return true;
+fn fieldId(s: *const Surface) ?u64 {
+    return if (s.ctx.focused_text) |f| f.id else null;
+}
+
+/// Text goes into the field `target`. Without any, the view is asked again,
+/// about images and files (`Context.pasteImage`), field or not.
+fn paste(s: *Surface, target: ?u64) bool {
+    if (s.paste_waiter != null or s.in_frame or !std.meta.eql(fieldId(s), target)) return true;
     var live = true;
     s.paste_waiter = &live;
     defer if (live) {
@@ -109,9 +115,15 @@ fn paste(s: *Surface, target: u64) bool {
     };
     const gpa = s.gpa;
     const pasted = @import("desktop.zig").clipboard.readText(gpa) catch return true;
-    const text = pasted orelse return !live;
-    defer gpa.free(text);
-    if (!live or s.ctx.focus != target or s.ctx.focused_text == null or text.len == 0) return true;
+    defer if (pasted) |text| gpa.free(text);
+    if (!live or !std.meta.eql(fieldId(s), target)) return true;
+    const text: []u8 = pasted orelse &.{};
+    if (text.len == 0) {
+        s.ctx.input.paste_no_text = true;
+        s.frame();
+        return true;
+    }
+    if (s.ctx.focus != target orelse return false) return true;
     s.ctx.paste_op = true;
     return sendEdit(s, .{ .insert = normalizePaste(text, s.ctx.focused_multiline) });
 }

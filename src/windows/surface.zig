@@ -162,6 +162,7 @@ pub const Surface = struct {
         // because the surface is already at 1x.
         self.text.setScale(self.scale);
         self.ctx = .init(gpa, &self.text);
+        self.ctx.clipboard = .system;
         self.ctx.input.window_active = window.isFocused();
         // WM_KEYUP and WM_SYSKEYUP reach the view (surface_win_keys.zig).
         self.ctx.key_up_supported = true;

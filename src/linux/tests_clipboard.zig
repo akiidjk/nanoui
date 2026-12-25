@@ -170,6 +170,34 @@ test "Linux clipboard Ctrl+V offers the view first and undoes a paste separately
     try testing.expectEqualStrings("aone\ntwo", editor.buf.text());
 }
 
+test "Linux clipboard Ctrl+V with only an image reaches the view, in a field or without one" {
+    try isolated();
+    const keys = @import("surface_keys.zig");
+    const app = try @import("tests_window.zig").makeApp(testing.allocator);
+    defer app.destroy();
+    var editor: Editor = .{ .claim = false };
+    defer editor.buf.deinit();
+    const win = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&editor, Editor.view) } });
+    const s = win.surface.?;
+    s.size = .{ .w = 300, .h = 150 };
+    editor.buf.focus();
+    s.frame();
+    var pixels = [_]u8{ 255, 0, 0, 255 };
+    const png = try @import("../ui/png.zig").encode(testing.allocator, .{ .bytes = &pixels, .width = 1, .height = 1 });
+    defer testing.allocator.free(png);
+    var offer: Offer = .{ .name = "image/png", .bytes = png };
+    try offer.set();
+    defer Offer.clear();
+    for ([_]bool{ false, true }) |bare| {
+        editor.bare = bare;
+        s.frame();
+        try testing.expect(keys.keyPress(s, 'v', gtk.control_mask, null));
+        testing.allocator.free(editor.image orelse return error.NoImage);
+        editor.image = null;
+        try testing.expectEqualStrings("", editor.buf.text());
+    }
+}
+
 pub const clearNativeFiles = Offer.clear;
 
 pub fn offerNativeFiles() !void {

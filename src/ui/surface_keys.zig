@@ -279,6 +279,11 @@ fn pasteText(s: *Surface) void {
     const pb = objc.msg(objc.Object, objc.class("NSPasteboard"), "generalPasteboard", .{});
     const str = objc.msg(?objc.Object, pb, "stringForType:", .{objc.nsString("public.utf8-plain-text")});
     const bytes = objc.fromNSString(str);
+    if (bytes.len == 0) {
+        // The view may still paste an image or files (`Context.pasteImage`).
+        s.ctx.input.paste_no_text = true;
+        return s.frame();
+    }
     s.pasted.clearRetainingCapacity();
     if (s.ctx.focused_multiline) {
         var i: usize = 0;

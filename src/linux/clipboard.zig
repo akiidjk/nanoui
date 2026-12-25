@@ -3,6 +3,8 @@ const std = @import("std");
 const gtk = @import("gtk.zig");
 const native = @import("clipboard_gtk.zig");
 const Read = native.Read;
+const limits = @import("../ui/clipboard.zig");
+const PathList = limits.PathList;
 const Allocator = std.mem.Allocator;
 const Obj = *anyopaque;
 
@@ -101,72 +103,60 @@ fn pixbuf(b: Obj) ?Obj {
     return api.gdk_pixbuf_get_from_texture(texture);
 }
 
-/// PNG, including alpha. Caller frees it.
+/// PNG, including alpha, or null for one past `ui/clipboard.zig`'s limits.
+/// Caller frees it.
 pub fn readImage(gpa: Allocator) !?[]u8 {
     const b = board() orelse return null;
     const api = native.load(native.Png) orelse return null;
     const image = pixbuf(b) orelse return null;
     defer gtk.api.g_object_unref(image);
+    const pixels = @as(i64, api.gdk_pixbuf_get_width(image)) * api.gdk_pixbuf_get_height(image);
+    if (pixels > limits.max_image_pixels) return null;
     var bytes: ?[*]u8 = null;
     var len: usize = 0;
     if (api.gdk_pixbuf_save_to_bufferv(image, &bytes, &len, "png", null, null, null) == 0) return null;
     const data = bytes orelse return null;
     defer gtk.api.g_free(data);
+    if (len > limits.max_image_bytes) return null;
     return try gpa.dupe(u8, data[0..len]);
 }
 
-const Paths = struct {
-    gpa: Allocator,
-    list: std.ArrayList([]u8) = .empty,
-
-    fn deinit(self: *Paths) void {
-        for (self.list.items) |path| self.gpa.free(path);
-        self.list.deinit(self.gpa);
+/// Adds the local path of `uri`; one that is remote or malformed is skipped.
+fn addUri(paths: *PathList, uri: []const u8) !void {
+    if (!std.ascii.startsWithIgnoreCase(uri, "file:/")) return;
+    var path = uri["file:".len..];
+    if (std.mem.startsWith(u8, path, "//")) {
+        path = path[2..];
+        if (std.ascii.startsWithIgnoreCase(path, "localhost/")) path = path["localhost".len..];
     }
-
-    fn add(self: *Paths, uri: []const u8) !void {
-        if (!std.ascii.startsWithIgnoreCase(uri, "file:/")) return;
-        var path = uri["file:".len..];
-        if (std.mem.startsWith(u8, path, "//")) {
-            path = path[2..];
-            if (std.ascii.startsWithIgnoreCase(path, "localhost/")) path = path["localhost".len..];
+    if (path.len == 0 or path[0] != '/') return;
+    var decoded: std.ArrayList(u8) = .empty;
+    defer decoded.deinit(paths.gpa);
+    try decoded.ensureTotalCapacity(paths.gpa, path.len);
+    var i: usize = 0;
+    while (i < path.len) : (i += 1) {
+        var ch = path[i];
+        if (ch == '?' or ch == '#') return;
+        if (ch == '%') {
+            if (path.len - i < 3) return;
+            const hi = std.fmt.charToDigit(path[i + 1], 16) catch return;
+            const lo = std.fmt.charToDigit(path[i + 2], 16) catch return;
+            ch = (hi << 4) | lo;
+            if (ch == '/') return;
+            i += 2;
         }
-        if (path.len == 0 or path[0] != '/') return;
-        var decoded: std.ArrayList(u8) = .empty;
-        defer decoded.deinit(self.gpa);
-        try decoded.ensureTotalCapacity(self.gpa, path.len);
-        var i: usize = 0;
-        while (i < path.len) : (i += 1) {
-            var ch = path[i];
-            if (ch == '?' or ch == '#') return;
-            if (ch == '%') {
-                if (path.len - i < 3) return;
-                const hi = std.fmt.charToDigit(path[i + 1], 16) catch return;
-                const lo = std.fmt.charToDigit(path[i + 2], 16) catch return;
-                ch = (hi << 4) | lo;
-                if (ch == '/') return;
-                i += 2;
-            }
-            if (ch == 0) return;
-            decoded.appendAssumeCapacity(ch);
-        }
-        if (!std.unicode.utf8ValidateSlice(decoded.items)) return;
-        try self.list.ensureUnusedCapacity(self.gpa, 1);
-        self.list.appendAssumeCapacity(try decoded.toOwnedSlice(self.gpa));
+        if (ch == 0) return;
+        decoded.appendAssumeCapacity(ch);
     }
+    if (std.unicode.utf8ValidateSlice(decoded.items)) try paths.add(decoded.items);
+}
 
-    fn parse(self: *Paths, raw: []const u8) !void {
-        var lines = std.mem.tokenizeAny(u8, raw, "\r\n");
-        while (lines.next()) |line| try self.add(line);
-    }
+fn parseUris(paths: *PathList, raw: []const u8) !void {
+    var lines = std.mem.tokenizeAny(u8, raw, "\r\n");
+    while (lines.next()) |line| try addUri(paths, line);
+}
 
-    fn take(self: *Paths) !?[][]u8 {
-        if (self.list.items.len == 0) return null;
-        return try self.list.toOwnedSlice(self.gpa);
-    }
-};
-
-fn fileList(b: Obj, r: *Read, paths: *Paths) !void {
+fn fileList(b: Obj, r: *Read, paths: *PathList) !void {
     const api = native.load(native.Files4) orelse return;
     api.gdk_clipboard_read_value_async(b, api.gdk_file_list_get_type(), 0, r.cancel, Read.done, r.ticket());
     const result = r.wait() orelse return;
@@ -179,14 +169,14 @@ fn fileList(b: Obj, r: *Read, paths: *Paths) !void {
     while (it) |node| : (it = node.next) {
         const uri = api.g_file_get_uri(node.data orelse continue) orelse continue;
         defer gtk.api.g_free(uri);
-        try paths.add(std.mem.span(uri));
+        try addUri(paths, std.mem.span(uri));
     }
 }
 
 const mime = "text/uri-list";
 const types = [_:null]?[*:0]const u8{mime};
 
-fn uriList(api: native.Uris4, b: Obj, r: *Read, paths: *Paths) !void {
+fn uriList(api: native.Uris4, b: Obj, r: *Read, paths: *PathList) !void {
     api.gdk_clipboard_read_async(b, &types, 0, r.cancel, Read.done, r.ticket());
     const opened = r.wait() orelse return;
     defer gtk.api.g_object_unref(opened);
@@ -205,16 +195,16 @@ fn uriList(api: native.Uris4, b: Obj, r: *Read, paths: *Paths) !void {
         var len: usize = 0;
         const bytes = api.g_bytes_get_data(chunk, &len);
         if (len == 0) break;
-        if (raw.items.len + len > 8 * 1024 * 1024) return;
+        if (raw.items.len + len > limits.max_path_bytes) return;
         try raw.appendSlice(paths.gpa, (bytes orelse return)[0..len]);
     }
-    try paths.parse(raw.items);
+    try parseUris(paths, raw.items);
 }
 
 /// Absolute local UTF-8 paths in clipboard order. Free with dialog.freePaths.
 pub fn readFiles(gpa: Allocator) !?[][]u8 {
     const b = board() orelse return null;
-    var paths: Paths = .{ .gpa = gpa };
+    var paths: PathList = .{ .gpa = gpa };
     defer paths.deinit();
     if (gtk.v4) {
         var r: Read = undefined;
@@ -234,7 +224,7 @@ pub fn readFiles(gpa: Allocator) !?[][]u8 {
         const uris = api.gtk_clipboard_wait_for_uris(b) orelse return null;
         defer api.g_strfreev(uris);
         var i: usize = 0;
-        while (uris[i]) |uri| : (i += 1) try paths.add(std.mem.span(uri));
+        while (uris[i]) |uri| : (i += 1) try addUri(&paths, std.mem.span(uri));
     }
     return paths.take();
 }
@@ -245,7 +235,7 @@ test "Linux clipboard GTK 4 reads the typed file list without URI negotiation" {
     defer fixtures.clearNativeFiles();
     // GTK can advertise text/uri-list for a native offer too. Exercise
     // the typed fallback directly, even when readFiles prefers the URI.
-    var paths: Paths = .{ .gpa = std.testing.allocator };
+    var paths: PathList = .{ .gpa = std.testing.allocator };
     defer paths.deinit();
     var r: Read = undefined;
     try std.testing.expect(r.begin());
@@ -257,11 +247,11 @@ test "Linux clipboard GTK 4 reads the typed file list without URI negotiation" {
 
 test "Linux clipboard filters remote and malformed URIs and decodes local paths once" {
     const gpa = std.testing.allocator;
-    var paths: Paths = .{ .gpa = gpa };
+    var paths: PathList = .{ .gpa = gpa };
     defer paths.deinit();
-    try paths.parse("# comment\r\nhttps://host/img\nfile://remote/a\nfile:relative\nfile://\nfile:///a%00b\nfile:///bad%2Fname\nfile:///bad%gg\nfile:///%FF\n");
+    try parseUris(&paths, "# comment\r\nhttps://host/img\nfile://remote/a\nfile:relative\nfile://\nfile:///a%00b\nfile:///bad%2Fname\nfile:///bad%gg\nfile:///%FF\n");
     try std.testing.expect(try paths.take() == null);
-    try paths.parse("file:///tmp/%E4%B8%AD%20a%23%25\r\nfile://LOCALHOST/tmp/folder/\nfile:/tmp/%2520+");
+    try parseUris(&paths, "file:///tmp/%E4%B8%AD%20a%23%25\r\nfile://LOCALHOST/tmp/folder/\nfile:/tmp/%2520+");
     const result = (try paths.take()).?;
     defer @import("../dialog_types.zig").freePaths(gpa, result);
     try std.testing.expectEqual(3, result.len);
@@ -273,9 +263,9 @@ test "Linux clipboard filters remote and malformed URIs and decodes local paths 
 test "Linux clipboard releases partially built file lists on allocation failure" {
     const Check = struct {
         fn run(gpa: Allocator) !void {
-            var paths: Paths = .{ .gpa = gpa };
+            var paths: PathList = .{ .gpa = gpa };
             defer paths.deinit();
-            try paths.parse("file:///tmp/one\nfile:///tmp/two%20three");
+            try parseUris(&paths, "file:///tmp/one\nfile:///tmp/two%20three");
             const result = (try paths.take()).?;
             @import("../dialog_types.zig").freePaths(gpa, result);
         }

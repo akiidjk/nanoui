@@ -27,6 +27,8 @@ pub const Image4 = struct {
 };
 
 pub const Png = struct {
+    gdk_pixbuf_get_width: *const fn (Obj) callconv(.c) c_int,
+    gdk_pixbuf_get_height: *const fn (Obj) callconv(.c) c_int,
     gdk_pixbuf_save_to_bufferv: *const fn (Obj, *?[*]u8, *usize, [*:0]const u8, ?Strv, ?Strv, ?Obj) callconv(.c) c_int,
 };
 

@@ -208,6 +208,30 @@ test "Windows clipboard Ctrl+V respects view shortcuts, undo, multiline and pass
     try testing.expectEqualStrings("aone\ntwo\nthree", text);
 }
 
+test "Windows clipboard Ctrl+V with only an image reaches the view, in a field or without one" {
+    try isolated();
+    const app = try makeApp();
+    defer app.destroy();
+    var editor: Editor = .{ .claim = false };
+    defer editor.buf.deinit();
+    const win = try app.newWindow(.{ .visible = false, .width = 300, .height = 150, .content = .{ .view = .init(&editor, Editor.view) } });
+    const s = win.surface.?;
+    editor.buf.focus();
+    s.frame();
+    var pixels = [_]u8{ 255, 0, 0, 255 };
+    const bytes = try png.encode(gpa, .{ .bytes = &pixels, .width = 1, .height = 1 });
+    defer gpa.free(bytes);
+    try setImages(bytes);
+    for ([_]bool{ false, true }) |bare| {
+        editor.bare = bare;
+        s.frame();
+        try ctrl(s, 'V');
+        gpa.free(editor.image orelse return error.NoImage);
+        editor.image = null;
+        try testing.expectEqualStrings("", editor.buf.text());
+    }
+}
+
 test "Windows clipboard reads CF_DIBV5 alpha through the native API" {
     try isolated();
     var dib: [128]u8 = @splat(0);

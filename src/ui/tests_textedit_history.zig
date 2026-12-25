@@ -105,3 +105,53 @@ test "IME selection replacement crosses the old undo limit" {
     try testing.expect(t.shortcut(.{ .key = 'z', .cmd = true, .shift = true }));
     try testing.expectEqualStrings(prefix ++ committed, s.buf.text());
 }
+
+const Secret = struct {
+    buf: ui.TextBuffer = .{},
+    password: bool = true,
+    fn view(s: *Secret, cx: *ui.Context) void {
+        _ = ui.textField(cx, &s.buf, .{ .placeholder = "Password", .password = s.password });
+    }
+};
+
+fn expectNoHistory(t: *ui.Tester, s: *Secret) !void {
+    const history = t.ctx.edits.getPtr(s.buf.last_id).?.undo;
+    try testing.expectEqual(0, history.count);
+    for (history.snaps) |snap| try testing.expectEqual(0, snap.bytes.len);
+}
+
+test "a password field records no undo, and stays without it while revealed" {
+    var s: Secret = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Secret.view), .{});
+    defer t.deinit();
+    try t.clickText("Password");
+    t.typeText("hunter2");
+    t.key(.backspace);
+    try expectNoHistory(&t, &s);
+    // Ctrl+Z is still the field's, and changes nothing.
+    try testing.expect(!t.chooseUndo(.undo));
+    try testing.expectEqualStrings("hunter", s.buf.text());
+    s.password = false;
+    t.typeText("3");
+    try expectNoHistory(&t, &s);
+    try testing.expectEqualStrings("hunter3", s.buf.text());
+}
+
+test "a field that becomes a password field loses its undo history, focused or not" {
+    for ([_]bool{ true, false }) |focused| {
+        var s: Secret = .{ .password = false };
+        defer s.buf.deinit();
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, Secret.view), .{});
+        defer t.deinit();
+        try t.clickText("Password");
+        t.typeText("hunter2");
+        try testing.expect(t.ctx.edits.getPtr(s.buf.last_id).?.undo.count > 0);
+        if (!focused) t.ctx.focus = 0;
+        s.password = true;
+        t.frame();
+        try expectNoHistory(&t, &s);
+    }
+}

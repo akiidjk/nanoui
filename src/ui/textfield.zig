@@ -341,6 +341,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     var result: Result = .{ .focused = it.focused };
     const requested = buffer.want_caret != null or buffer.want_selection != null;
     const e = textedit.editState(c, it.id, buffer) orelse return result;
+    if (opts.password and !e.undo.secret) e.undo.forget(c.gpa);
     // A field that became a password drops an input method's draft: it is not
     // the password's text. (Password fields take no new drafts: `apply`.)
     if (opts.password) if (e.marked) |m| {
