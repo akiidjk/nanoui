@@ -44,6 +44,7 @@ pub const Surface = struct {
     gpa: std.mem.Allocator,
     window: *Window,
     text: text.TextSystem,
+    glyphs: @import("glyphs.zig").Glyphs = .{},
     ctx: Context,
     automation: ?*@import("automation.zig").State = null,
     view: ui.View,
@@ -158,6 +159,7 @@ pub const Surface = struct {
         const self = try gpa.create(Surface);
         self.* = .{ .gpa = gpa, .window = window, .text = .init(gpa), .ctx = undefined, .view = view, .theme_override = theme_override, .start_time = clock.now() };
         if (window.app.gui and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
+        self.glyphs.install(&self.text);
         // Text defaults to 2x, but the DPI update skips setScale at 96 DPI
         // because the surface is already at 1x.
         self.text.setScale(self.scale);
@@ -196,6 +198,7 @@ pub const Surface = struct {
         self.layered.deinit();
         self.ctx.deinit();
         self.text.deinit();
+        self.glyphs.deinit();
         self.gpa.destroy(self);
     }
 

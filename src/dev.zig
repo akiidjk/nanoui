@@ -76,16 +76,20 @@ pub fn snapshot(app: anytype, path: []const u8) !void {
         };
         // Headless on Linux and Windows there is no surface, and nothing to quiet.
         if (w.surface) |surface| surface.view = ui.View.init(&quiet.nothing, quiet.view);
-        // Emoji as Linux's windows draw them; a test's Tester has no system's text.
-        const gtk_text = builtin.os.tag == .linux and !builtin.abi.isAndroid();
+        // Emoji as Linux's and Windows' windows draw them; a test's Tester
+        // has no system's text.
+        const windows = builtin.os.tag == .windows;
+        const system_text = windows or (builtin.os.tag == .linux and !builtin.abi.isAndroid());
+        var glyphs: if (windows) @import("windows/glyphs.zig").Glyphs else void = if (windows) .{} else {};
+        defer if (windows) glyphs.deinit();
         var shared: ui.TesterShared = undefined;
-        if (gtk_text) {
+        if (system_text) {
             try shared.init(app.gpa);
-            @import("linux/glyphs.zig").install(&shared.text);
+            if (windows) glyphs.install(&shared.text) else @import("linux/glyphs.zig").install(&shared.text);
         }
-        defer if (gtk_text) shared.deinit();
+        defer if (system_text) shared.deinit();
         var t: ui.Tester = undefined;
-        try t.init(app.gpa, s.view, .{ .shared = if (gtk_text) &shared else null, .width = s.width, .height = s.height, .scale = s.scale, .dark = app.flags.dark, .theme = s.theme });
+        try t.init(app.gpa, s.view, .{ .shared = if (system_text) &shared else null, .width = s.width, .height = s.height, .scale = s.scale, .dark = app.flags.dark, .theme = s.theme });
         defer t.deinit();
         // Live state first: the event loop runs (replies, timers) without a
         // visible window, and the view is drawn as it goes, so what it asks

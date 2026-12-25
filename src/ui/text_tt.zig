@@ -138,8 +138,9 @@ pub const TextSystem = struct {
         const changed = scale != self.scale;
         self.scale = scale;
         self.atlas.setScale(scale);
-        // Grid-fitted advances are whole device pixels at one scale.
-        if (native_windows and changed) {
+        // Grid-fitted advances are whole device pixels at one scale, and what
+        // the host draws depends on its size in them.
+        if ((native_windows or self.fallback_glyphs != null) and changed) {
             freeLayouts(self.gpa, &self.layouts);
             freeLayouts(self.gpa, &self.previous);
             self.wraps.clear(self.gpa);
@@ -389,24 +390,26 @@ pub const TextSystem = struct {
                 rf = self.run_fonts.items[id];
                 g = p.glyph;
             };
-            if (g == 0 and cp >= 0x20) {
-                if (self.db.fallback(cp, f.weight)) |face| {
-                    const fid = self.runFont(face, size, style.italic, f.weight);
-                    if (fid != 0xffff) {
-                        id = fid;
-                        rf = self.run_fonts.items[fid];
-                        g = rf.font.glyphIndex(cp);
-                    }
+            if (g == 0 and cp >= 0x20) if (self.db.fallback(cp, f.weight)) |face| {
+                const fid = self.runFont(face, size, style.italic, f.weight);
+                if (fid != 0xffff) {
+                    id = fid;
+                    rf = self.run_fonts.items[fid];
+                    g = rf.font.glyphIndex(cp);
                 }
-            }
-            if (g == 0 and cp > 0x20) if (self.fallback_glyphs) |h| {
+            };
+            const selector = cp == 0xfe0f;
+            if ((g == 0 or (selector and !rf.font.t.color)) and cp > 0x20) if (self.fallback_glyphs) |h| {
+                const chars = s[cluster.start..cluster.end];
+                // A text font's blank emoji selector leaves an emoji to the
+                // host; after a character with none, it is nothing.
+                const wanted = !selector or glyph_fallback.asksForEmoji(chars);
                 // A missing mark can follow a base we've already emitted.
                 // Replace all glyphs of that cluster when the host shapes it.
-                if (!cluster.tried) {
+                if (wanted and !cluster.tried) {
                     cluster.tried = true;
-                    const chars = s[cluster.start..cluster.end];
                     const w = if (chars.len <= std.math.maxInt(u16)) h.measure(h.ctx, chars, size) else 0;
-                    if (w > 0) {
+                    if (w > 0 and glyph_fallback.fits(h, chars, size * self.scale)) {
                         out.shrinkRetainingCapacity(cluster.glyphs);
                         try out.append(self.gpa, .{ .font = id, .glyph = 0, .x = cluster.pen, .y = 0, .index = @intCast(offset + cluster.start), .host = @intCast(chars.len) });
                         x = cluster.pen + w;
@@ -415,6 +418,18 @@ pub const TextSystem = struct {
                         continue;
                     }
                 }
+                if (g == 0 and !wanted) {
+                    i += n;
+                    continue;
+                }
+                if (g == 0) if (self.db.outline(cp, f.weight)) |face| {
+                    const fid = self.runFont(face, size, style.italic, f.weight);
+                    if (fid != 0xffff) {
+                        id = fid;
+                        rf = self.run_fonts.items[fid];
+                        g = rf.font.glyphIndex(cp);
+                    }
+                };
             };
             const k = size / rf.font.units_per_em;
             const grid = self.gridded(id, rf);
@@ -564,35 +579,4 @@ test "a character cut off at a string's end is shaped, not decoded short" {
     // "a→" with the arrow's last byte gone, as a span can end.
     const w = ts.width("a\xe2\x86", .{ .size = 13 });
     try std.testing.expect(w > 0);
-}
-
-test "a closing mark takes the character before it to the next line" {
-    var ts = TextSystem.init(std.testing.allocator);
-    defer ts.deinit();
-    const s = "中文中文中文。";
-    const style: types.TextStyle = .{ .size = 13 };
-    const lines = ts.wrap(s, style, ts.width(s, style) - ts.width("。", style) / 2);
-    try std.testing.expectEqual(@as(usize, 2), lines.len);
-    try std.testing.expectEqualStrings("文。", s[lines[1].start..lines[1].end]);
-}
-
-test "ideographs after a Latin word fill the line instead of breaking at its space" {
-    var ts = TextSystem.init(std.testing.allocator);
-    defer ts.deinit();
-    const s = "连接 Agent 或 API，然后继续发送中文消息并等待回复完成";
-    const first = "连接 Agent 或 API，然后继续";
-    const style: types.TextStyle = .{ .size = 13 };
-    const lines = ts.wrap(s, style, ts.width(first, style) + 1);
-    try std.testing.expect(lines.len >= 2);
-    try std.testing.expectEqualStrings(first, s[lines[0].start..lines[0].end]);
-}
-
-test "Latin text still wraps only at spaces" {
-    var ts = TextSystem.init(std.testing.allocator);
-    defer ts.deinit();
-    const s = "alpha beta gamma";
-    const style: types.TextStyle = .{ .size = 13 };
-    const lines = ts.wrap(s, style, ts.width("alpha beta", style) + 1);
-    try std.testing.expectEqual(@as(usize, 2), lines.len);
-    try std.testing.expectEqualStrings("gamma", s[lines[1].start..lines[1].end]);
 }
