@@ -21,6 +21,7 @@ const Target = api.Target;
 const texture2D = api.texture2D;
 const textureSrv = api.textureSrv;
 const uploadAtlas = api.uploadAtlas;
+const uploadRows = api.uploadRows;
 const Com = api.Com;
 const Blob = api.Blob;
 const HRESULT = api.HRESULT;
@@ -309,16 +310,21 @@ pub const Renderer = struct {
             }
         }
         if (pictures.size > 0 and (pictures_generation != r.images_generation or pictures.size != r.images_size)) {
-            if (r.images_srv) |t| t.release();
-            r.images_srv = null;
-            if (r.images) |t| t.release();
-            r.images = texture2D(r.device, bgra8, pictures.size, pictures.size, bind_shader_resource);
-            r.images_size = pictures.size;
-            r.images_generation = pictures_generation;
-            if (r.images) |t| {
-                uploadAtlas(r.context, t, pictures.pixels, pictures.size, 4);
-                r.images_srv = textureSrv(r.device, t);
+            if (r.images_srv != null and pictures.size == r.images_size and pictures.fresh_from == r.images_generation) {
+                // Only the rows that changed: a GIF writes a few every frame.
+                uploadRows(r.context, r.images.?, pictures.pixels, pictures.size, pictures.fresh[0], pictures.fresh[1]);
+            } else {
+                if (r.images_srv) |t| t.release();
+                r.images_srv = null;
+                if (r.images) |t| t.release();
+                r.images = texture2D(r.device, bgra8, pictures.size, pictures.size, bind_shader_resource);
+                r.images_size = pictures.size;
+                if (r.images) |t| {
+                    uploadAtlas(r.context, t, pictures.pixels, pictures.size, 4);
+                    r.images_srv = textureSrv(r.device, t);
+                }
             }
+            r.images_generation = pictures_generation;
         }
     }
 

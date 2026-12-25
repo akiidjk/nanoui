@@ -221,6 +221,8 @@ pub const Context = struct {
     frame_in: ?f32 = null,
     /// The same without the GIFs' next frames: all that a window nobody sees is owed.
     frame_in_hidden: ?f32 = null,
+    /// When (`time`) a GIF's next frame is due: a scroll builds it then.
+    gif_due: ?f64 = null,
     /// Delayed help requested during build, drawn over the completed view.
     tooltip: @import("tooltip.zig").Frame = .{},
     copy_done: bool = false,

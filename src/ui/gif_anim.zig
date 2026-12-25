@@ -8,7 +8,8 @@
 //! - `max_frames`: the animation is cut there, and loops from its start.
 //! - Memory: the canvas, as much again once a frame asks to be undone
 //!   (`cost` counts both), and a byte a pixel while a frame is read.
-//! - Time: one step reads one frame, whose codes `drawFrame` limits.
+//! - Time: one step reads one frame, whose codes `drawFrame` limits; `work`
+//!   adds up what steps cost, for `images_anim.zig` to rest after.
 //! A later frame that is cut short or corrupt ends the animation before it: it
 //! is read whole before the canvas is touched.
 const std = @import("std");
@@ -29,6 +30,11 @@ pub fn cost(s: gif.Size) u64 {
 /// kept, so none is under 20 ms.
 pub fn seconds(hundredths: u32) f32 {
     return if (hundredths < 2) 0.1 else @as(f32, @floatFromInt(hundredths)) / 100;
+}
+
+/// What walking past `n` bytes costs, in pixels read.
+pub fn walked(n: usize) u64 {
+    return n / 16;
 }
 
 const Rect = struct { x0: usize = 0, y0: usize = 0, x1: usize = 0, y1: usize = 0 };
@@ -52,6 +58,8 @@ pub const Player = struct {
     /// loop count in the file, is once, as in browsers.
     loops: ?u16,
     replayed: u16 = 0,
+    /// What was done since the owner last cleared it, in pixels read.
+    work: u64 = 0,
 
     /// The first frame, ready. `Static` if there is no other.
     pub fn init(gpa: Allocator, bytes: []const u8) error{ Static, TooLarge, OutOfMemory }!Player {
@@ -83,6 +91,7 @@ pub const Player = struct {
         const screen = gif.readScreen(bytes) orelse return p.stop();
         const f = gif.nextFrame(bytes, screen, screen.next) catch return p.stop();
         try p.reserve(gpa, f);
+        p.work += walked(f.data) + p.canvas.len / 4;
         @memset(p.canvas, 0);
         p.place(bytes, f);
         // Cut short or bad, it keeps the rows that were read, as a still does.
@@ -114,11 +123,17 @@ pub const Player = struct {
     fn next(p: *Player, gpa: Allocator, bytes: []const u8) error{ Corrupt, OutOfMemory }!void {
         if (p.index + 1 >= max_frames) return error.Corrupt;
         const screen = gif.readScreen(bytes) orelse return error.Corrupt;
-        const f = try gif.nextFrame(bytes, screen, p.at);
+        const f = gif.nextFrame(bytes, screen, p.at) catch |e| {
+            p.work += walked(bytes.len - p.at);
+            return e;
+        };
+        p.work += walked(f.data - p.at);
         const area = @as(u64, f.width) * f.height;
         if (area > max_pixels) return error.Corrupt;
         var read: Indices = .{ .buf = try gpa.alloc(u8, @intCast(area)) };
         defer gpa.free(read.buf);
+        // Either may be the larger; reading and showing share the price.
+        p.work += @max(area, p.canvas.len / 4);
         if (!gif.drawFrame(bytes, f, &read)) return error.Corrupt;
         try p.reserve(gpa, f);
         switch (p.disposal) {
@@ -145,6 +160,7 @@ pub const Player = struct {
         p.disposal = f.disposal;
         p.delay = seconds(f.delay);
         p.at = gif.skipBlocks(bytes, f.data + 1) catch bytes.len;
+        p.work += walked(p.at - f.data);
         if (f.disposal == .previous) p.copy(p.saved, p.canvas);
     }
 

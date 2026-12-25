@@ -263,9 +263,10 @@ test "players hold at most max_bytes: those out of view go first, and one too ma
     defer for (gifs) |g| gpa.free(g);
     var im: Images = .{ .gpa = gpa };
     defer im.deinit();
-    try paint(&im, gifs[0..3], 0);
+    // A paint reads two of them at most.
+    for (0..2) |i| try paint(&im, gifs[0..3], @floatFromInt(i));
     try testing.expectEqual(3, im.anims.players.count());
-    try paint(&im, gifs[1..5], 1);
+    for (2..5) |i| try paint(&im, gifs[1..5], @floatFromInt(i));
     try testing.expectEqual(3, im.anims.players.count());
     try testing.expect(!im.anims.players.contains(@intFromPtr(gifs[0].ptr)));
     try testing.expect(im.anims.bytes <= anim.max_bytes);
@@ -273,13 +274,13 @@ test "players hold at most max_bytes: those out of view go first, and one too ma
     const last = @intFromPtr(gifs[4].ptr);
     try testing.expect(im.entries.get(.{ .key = last, .side = 8 }).?.entry != null);
     try testing.expect(!im.anims.players.contains(last));
-    try paint(&im, gifs[4..5], 2);
+    try paint(&im, gifs[4..5], 5);
     try testing.expect(im.anims.players.contains(last));
 
     // Too large by itself: still for good, and nobody leaves for it.
     const huge = try build(4000, 1100, 0, &.{ dot, dot });
     defer gpa.free(huge);
-    try paint(&im, &.{huge}, 3);
+    try paint(&im, &.{huge}, 6);
     try testing.expect(im.entries.get(.{ .key = @intFromPtr(huge.ptr), .side = 8 }).?.entry != null);
     try testing.expectEqual(3, im.anims.players.count());
     try testing.expectEqual(@as(?f32, null), im.next_in);
@@ -305,6 +306,113 @@ test "large GIFs rest after a frame, so that they don't take the whole thread" {
     try testing.expectApproxEqAbs(0.0167, im.next_in.?, 1e-4);
     try paint(&im, &.{ small, large }, 1.0567);
     try testing.expectEqual(steps + 2, im.anims.steps);
+}
+
+/// A 1 × 1 GIF whose frames after the first are 1024 × 1024, 20 ms each.
+fn iceberg() ![]u8 {
+    const gpa = testing.allocator;
+    const px = try gpa.alloc(u8, 1024 * 1024);
+    defer gpa.free(px);
+    @memset(px, 1);
+    const dot: @import("gif_anim_test.zig").Spec = .{ .w = 1, .h = 1, .px = &.{0}, .delay = 2 };
+    return build(1, 1, 0, &.{ dot, .{ .w = 1024, .h = 1024, .px = px, .delay = 2 } });
+}
+
+test "a frame larger than its GIF is paid for whole" {
+    const gpa = testing.allocator;
+    const bytes = try iceberg();
+    defer gpa.free(bytes);
+    var im: Images = .{ .gpa = gpa };
+    defer im.deinit();
+    try paint(&im, &.{bytes}, 0);
+    try testing.expectApproxEqAbs(0.02, im.next_in.?, 1e-4);
+    try paint(&im, &.{bytes}, 0.02);
+    try testing.expect(im.next_in.? > 0.05);
+}
+
+test "a paint reads frames up to a limit, and those passed over come first in the next" {
+    const gpa = testing.allocator;
+    const one = try iceberg();
+    defer gpa.free(one);
+    var gifs: [6][]const u8 = undefined;
+    for (&gifs) |*g| g.* = try gpa.dupe(u8, one);
+    defer for (gifs) |g| gpa.free(g);
+    var im: Images = .{ .gpa = gpa };
+    defer im.deinit();
+    try paint(&im, &gifs, 0);
+    var now: f64 = 0;
+    var steps = im.anims.steps;
+    try testing.expectEqual(gifs.len, steps);
+    var before: [gifs.len]u64 = undefined;
+    for (gifs, &before) |g, *b| b.* = im.anims.players.get(@intFromPtr(g.ptr)).?.step;
+    for (0..gifs.len) |_| {
+        now += im.next_in.?;
+        try paint(&im, &gifs, now);
+        try testing.expectEqual(steps + 1, im.anims.steps);
+        steps += 1;
+    }
+    for (gifs, before) |g, b| try testing.expect(im.anims.players.get(@intFromPtr(g.ptr)).?.step > b);
+}
+
+test "GIFs that are yet to start wait for a paint with time left, and ask for it" {
+    const gpa = testing.allocator;
+    const dot: @import("gif_anim_test.zig").Spec = .{ .w = 1, .h = 1, .px = &.{1}, .delay = 2 };
+    var gifs: [4][]const u8 = undefined;
+    // Two of them are over a paint's limit; the four fit in memory.
+    for (&gifs) |*g| g.* = try build(700, 700, 0, &.{ dot, dot });
+    defer for (gifs) |g| gpa.free(g);
+    var im: Images = .{ .gpa = gpa };
+    defer im.deinit();
+    try paint(&im, &gifs, 0);
+    try testing.expectEqual(3, im.anims.players.count());
+    try paint(&im, &gifs, 0.01);
+    try testing.expectEqual(3, im.anims.players.count());
+    // Before the others go on.
+    try paint(&im, &gifs, 0.01 + im.next_in.?);
+    try testing.expectEqual(4, im.anims.players.count());
+}
+
+test "bytes walked past to find a frame are paid for too" {
+    const gpa = testing.allocator;
+    const dot: @import("gif_anim_test.zig").Spec = .{ .w = 1, .h = 1, .px = &.{1}, .delay = 2 };
+    const small = try build(1, 1, 0, &.{ dot, dot });
+    defer gpa.free(small);
+    // Comments with nothing in them, before the trailer.
+    const bytes = try gpa.alloc(u8, small.len + 3 * 5_000_000);
+    defer gpa.free(bytes);
+    @memcpy(bytes[0 .. small.len - 1], small[0 .. small.len - 1]);
+    for (0..5_000_000) |i| bytes[small.len - 1 + i * 3 ..][0..3].* = .{ 0x21, 0xFE, 0 };
+    bytes[bytes.len - 1] = 0x3B;
+    var im: Images = .{ .gpa = gpa };
+    defer im.deinit();
+    try paint(&im, &.{bytes}, 0);
+    try paint(&im, &.{bytes}, 1);
+    try testing.expectApproxEqAbs(0.02, im.next_in.?, 1e-4);
+    // Back to the first frame, over all of them.
+    try paint(&im, &.{bytes}, 2);
+    try testing.expect(im.next_in.? > 0.04);
+}
+
+test "a GIF goes on while the page scrolls, and between its frames the scene is shifted" {
+    const gpa = testing.allocator;
+    const bytes = try build(4, 4, 0, &.{
+        .{ .w = 4, .h = 4, .px = &@as([16]u8, @splat(0)), .delay = 2 },
+        .{ .w = 4, .h = 4, .px = &@as([16]u8, @splat(1)), .delay = 2 },
+    });
+    defer gpa.free(bytes);
+    var p: Page = .{ .gif = bytes, .above = 2 };
+    var t: ui.Tester = undefined;
+    try p.start(&t);
+    defer t.deinit();
+    const steps = t.text.images.anims.steps;
+    var shifted: usize = 0;
+    for (1..241) |i| {
+        t.time = @as(f64, @floatFromInt(i)) / 240;
+        t.scroll(100, 50, if (i % 2 == 0) 3 else -3);
+        shifted += @intFromBool(t.ctx.stats.retained);
+    }
+    try testing.expect(t.text.images.anims.steps - steps >= 35);
+    try testing.expect(shifted >= 120);
 }
 
 test "let go from the atlas or the players, a GIF comes back whole" {

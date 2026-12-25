@@ -126,7 +126,7 @@ pub const KeptEntry = struct {
 };
 
 /// A picture instance this paint pushed: given its place when the paint ends.
-const Drawn = struct { index: u32, sk: SizedKey, src: Source, part: [4]f32, shown: bool };
+pub const Drawn = struct { index: u32, sk: SizedKey, src: Source, part: [4]f32, shown: bool };
 /// A picture this paint draws that the atlas lacks.
 const Pending = struct { sk: SizedKey, src: Source, shown: bool };
 

@@ -12,6 +12,7 @@ const Theme = @import("theme.zig").Theme;
 const Context = @import("context.zig").Context;
 const View = @import("ui.zig").View;
 const now = @import("clock.zig").now;
+const gif_early = @import("images_anim.zig").early;
 const retain = @import("retain.zig");
 
 pub const Result = struct {
@@ -27,6 +28,9 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     theme.font = theme.font orelse view.font_defaults.proportional;
     theme.mono_font = theme.mono_font orelse view.font_defaults.monospace;
     defer if (view.after_frame) |after| after(view.ptr, c);
+    if (c.gif_due) |due| if (time + gif_early >= due) {
+        c.retain.scroll_delta = false;
+    };
     if (retain.shift(c, instances, size, scale, theme)) {
         c.stats.retained = true;
         c.stats.build_ms = 0;
@@ -157,6 +161,7 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     // A nested burst may outlive the build-pass budget: wake another frame.
     if (c.input.pendingKeys()) c.animating = true;
     c.frame_in_hidden = c.frame_in;
+    c.gif_due = if (ts.images.next_in) |wait| time + wait else null;
     if (ts.images.next_in) |wait| c.frameIn(wait);
     c.stats.retained = false;
     retain.store(c, instances, theme);
