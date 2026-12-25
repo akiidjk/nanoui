@@ -3,7 +3,8 @@
 //! characters (skin tones, joined people, keycaps). Any other character
 //! nanoui finds no font for comes here too, as DirectWrite's fallback may
 //! have one. What DirectWrite has no glyph for, and everything where color
-//! text is missing (before Windows 8.1), stays with nanoui's own outlines.
+//! text is missing (before Windows 8.1), stays with nanoui's own outlines, as
+//! does what is too large to be kept as pixels.
 //! Used from the UI thread only: the factory is a single-threaded one.
 //! COM is called by vtable slot, in the order dwrite.h and d2d1.h declare.
 const std = @import("std");
@@ -100,11 +101,11 @@ pub const Glyphs = struct {
         const lib = LoadLibraryExW(std.unicode.utf8ToUtf16LeStringLiteral("d2d1.dll"), null, 0x800) orelse return error.Missing;
         const proc = w.GetProcAddress(lib, "D2D1CreateFactory") orelse return error.Missing;
         const create: *const fn (u32, *const Guid, ?*const anyopaque, *?*Com) callconv(.winapi) HRESULT = @ptrCast(@alignCast(proc));
-        var factory: ?*Com = null;
-        try ok(create(0, &iid_d2d_factory, null, &factory));
         // The target keeps the factory for as long as it needs it.
+        var factory: ?*Com = null;
+        defer if (factory) |f| f.release();
+        try ok(create(0, &iid_d2d_factory, null, &factory));
         const f = factory orelse return error.Missing;
-        defer f.release();
         // ID2D1Factory::CreateDCRenderTarget
         try ok(f.slot(*const fn (*Com, *const TargetProperties, *?*Com) callconv(.winapi) HRESULT, 16)(f, &.{}, &self.target));
         const t = self.target orelse return error.Missing;
@@ -121,17 +122,18 @@ pub const Glyphs = struct {
         var wide: [256]u16 = undefined;
         if (text.len > wide.len) return null; // never more units than bytes
         const units = std.unicode.utf8ToUtf16Le(&wide, text) catch return null;
-        // The text selector has said all it can by the font and the colors
+        const emoji = glyph_fallback.asksForEmoji(text);
+        // A selector for text has said all it can by the font and the colors
         // chosen for it: a font without it would show a box.
         var len: u32 = 0;
-        for (wide[0..units]) |unit| if (unit != 0xfe0e) {
+        for (wide[0..units]) |unit| if (unit != 0xfe0e and (emoji or unit != 0xfe0f)) {
             wide[len] = unit;
             len += 1;
         };
         const L = std.unicode.utf8ToUtf16LeStringLiteral;
         // A digit is Segoe UI Emoji's to make a keycap of; with the text
         // selector, a character both have is Segoe UI Symbol's.
-        const family: [*:0]const u16 = if (glyph_fallback.asksForEmoji(text)) L("Segoe UI Emoji") else L("Segoe UI Symbol");
+        const family: [*:0]const u16 = if (emoji) L("Segoe UI Emoji") else L("Segoe UI Symbol");
         const write = self.write.?;
         var format: ?*Com = null;
         // IDWriteFactory::CreateTextFormat: regular, upright, of normal width.
@@ -167,11 +169,29 @@ pub const Glyphs = struct {
         const line = lineMetrics(l) orelse return null;
         var ink: Overhang = undefined;
         ok(l.slot(*const fn (*Com, *Overhang) callconv(.winapi) HRESULT, 61)(l, &ink)) catch return null;
+        // The ink measured is the plain outline's, and a glyph's color layers
+        // may reach out of it. ponytail: a guess of how far, some 3 pixels
+        // of a 40-pixel emoji; measure the layers if one is ever cut off.
+        if (glyph_fallback.asksForEmoji(text)) inline for (.{ "left", "top", "right", "bottom" }) |side| {
+            @field(ink, side) += line.height / 16;
+        };
         return bounds(m.width_with_trailing, line.height, line.baseline, ink);
     }
 
+    /// The answer is kept, so a failure that may pass (the target is not
+    /// drawn with again after one, D2DERR_RECREATE_TARGET) gets a second try
+    /// with everything opened anew.
     fn draw(ctx: ?*anyopaque, text: []const u8, px: f32, r: Raster, rgba: []u8) bool {
         const self: *Glyphs = @ptrCast(@alignCast(ctx.?));
+        for (0..2) |_| {
+            if (!self.ready()) return false;
+            if (self.drawOnce(text, px, r, rgba)) return true;
+            self.deinit();
+        }
+        return false;
+    }
+
+    fn drawOnce(self: *Glyphs, text: []const u8, px: f32, r: Raster, rgba: []u8) bool {
         const l = self.shape(text, px) orelse return false;
         defer l.release();
         const line = lineMetrics(l) orelse return false;
@@ -196,11 +216,7 @@ pub const Glyphs = struct {
             t.slot(*const fn (*Com) callconv(.winapi) void, 48)(t);
             t.slot(*const fn (*Com, *const [4]f32) callconv(.winapi) void, 47)(t, &.{ 0, 0, 0, 0 });
             t.slot(*const fn (*Com, Point, *Com, *Com, u32) callconv(.winapi) void, 28)(t, .{ .x = r.left, .y = r.ascent - line.baseline }, l, self.brush.?, options);
-            ok(t.slot(*const fn (*Com, ?*u64, ?*u64) callconv(.winapi) HRESULT, 49)(t, null, null)) catch {
-                // A target that failed is not drawn with again (D2DERR_RECREATE_TARGET).
-                self.deinit();
-                return false;
-            };
+            ok(t.slot(*const fn (*Com, ?*u64, ?*u64) callconv(.winapi) HRESULT, 49)(t, null, null)) catch return false;
             _ = GdiFlush();
             toRgba((bits orelse return false)[0..rgba.len], rgba);
             if (!std.mem.allEqual(u8, rgba, 0)) break;
@@ -209,8 +225,15 @@ pub const Glyphs = struct {
     }
 };
 
+/// Set by a test: which call from now is to have failed; 0 for none.
+pub var fail_in: usize = 0;
+
 fn ok(hr: HRESULT) !void {
     if (hr < 0) return error.Failed;
+    if (@import("builtin").is_test and fail_in > 0) {
+        fail_in -= 1;
+        if (fail_in == 0) return error.Failed;
+    }
 }
 
 fn textMetrics(l: *Com) ?TextMetrics {
@@ -227,8 +250,7 @@ fn lineMetrics(l: *Com) ?LineMetrics {
     return if (count == 1) m else null;
 }
 
-/// The pixels around the line's box and the ink together. The ink measured
-/// is the plain outline's, which a glyph's color layers may reach out of.
+/// The pixels around the line's box and the ink together.
 pub fn bounds(width: f32, height: f32, baseline: f32, ink: Overhang) ?Raster {
     const px = struct {
         fn f(v: f32) i32 {

@@ -43,6 +43,8 @@ pub fn around(left: i32, top: i32, right: i32, bottom: i32) ?Raster {
 /// `color`: drawn as is (emoji); otherwise tinted with the text colour.
 pub const Placed = struct { uv: [4]f32, w: f32, h: f32, ascent: f32, left: f32, color: bool };
 
+/// The largest box drawn, in device pixels a side.
+const max_side = 512;
 const max_entries = 1024;
 const max_bitmap_bytes = 8 * 1024 * 1024;
 
@@ -139,13 +141,17 @@ pub fn presentsEmoji(cp: u21) bool {
 }
 
 /// Whether a cluster is to be an emoji, not text: some character of it asks
-/// for one, and no text selector (U+FE0E) says otherwise.
+/// for one, and no text selector (U+FE0E) says otherwise. The emoji selector
+/// asks for the character before it, if that has an emoji to be: a
+/// pictograph (they are those of Unicode's emoji-variation-sequences.txt),
+/// or a keycap's digit. After any other it means nothing.
 pub fn asksForEmoji(text: []const u8) bool {
     var it = (std.unicode.Utf8View.init(text) catch return false).iterator();
-    var asks = false;
-    while (it.nextCodepoint()) |cp| {
+    var asks = text.len == 7 and std.mem.endsWith(u8, text, "\u{fe0f}\u{20e3}") and std.mem.indexOfScalar(u8, "0123456789#*", text[0]) != null;
+    var before: u21 = 0;
+    while (it.nextCodepoint()) |cp| : (before = cp) {
         if (cp == 0xfe0e) return false;
-        asks = asks or presentsEmoji(cp);
+        asks = asks or if (cp == 0xfe0f) isPictographic(before) else presentsEmoji(cp);
     }
     return asks;
 }
@@ -162,11 +168,19 @@ fn paintOnly(rgba: []const u8, premultiplied: bool) bool {
     return true;
 }
 
+/// Whether the host's box for `text` is one that is drawn here. A larger one
+/// is not the host's to shape: its outline can be of any size. No box is no
+/// ink, which fits.
+pub fn fits(hooks: Hooks, text: []const u8, px: f32) bool {
+    const r = hooks.box(hooks.ctx, text, px) orelse return true;
+    return r.width <= max_side and r.height <= max_side;
+}
+
 /// Premultiplied BGRA: emoji as drawn, other text white so a tint colours it.
 /// Pixels the host premultiplied already are only reordered.
 fn rasterize(gpa: std.mem.Allocator, hooks: Hooks, text: []const u8, px: f32) ?Pixels {
     const r = hooks.box(hooks.ctx, text, px) orelse return null;
-    if (r.width == 0 or r.height == 0 or r.width > 512 or r.height > 512) return null;
+    if (r.width == 0 or r.height == 0 or r.width > max_side or r.height > max_side) return null;
     const bytes = gpa.alloc(u8, @as(usize, r.width) * r.height * 4) catch return null;
     @memset(bytes, 0);
     if (!hooks.draw(hooks.ctx, text, px, r, bytes)) {

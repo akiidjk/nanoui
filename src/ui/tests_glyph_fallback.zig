@@ -252,11 +252,12 @@ test "which characters ask for an emoji" {
 }
 
 test "which clusters ask for an emoji" {
-    for ([_][]const u8{ "\u{1f44d}", "\u{270a}\u{1f3fd}", "\u{2764}\u{fe0f}", "1\u{fe0f}\u{20e3}", "\u{1f1ee}\u{1f1f9}", "\u{2764}\u{fe0f}\u{200d}\u{1f525}" }) |s| {
+    for ([_][]const u8{ "\u{1f44d}", "\u{270a}\u{1f3fd}", "\u{2764}\u{fe0f}", "1\u{fe0f}\u{20e3}", "\u{1f1ee}\u{1f1f9}", "\u{2764}\u{fe0f}\u{200d}\u{1f525}", "\u{a9}\u{fe0f}" }) |s| {
         try testing.expect(fallback.asksForEmoji(s));
     }
-    // Told to be text, text unless told otherwise, plain text, not UTF-8.
-    for ([_][]const u8{ "\u{1f44d}\u{fe0e}", "\u{260e}", "\u{65e5}", "1", "", "\xff" }) |s| try testing.expect(!fallback.asksForEmoji(s));
+    // Told to be text, text unless told otherwise, plain text, told to be
+    // an emoji but with none to be, not UTF-8.
+    for ([_][]const u8{ "\u{1f44d}\u{fe0e}", "\u{260e}", "\u{65e5}", "1", "", "a\u{fe0f}", "\u{65e5}\u{fe0f}", "a\u{fe0f}\u{20e3}", "\u{fe0f}", "\xff" }) |s| try testing.expect(!fallback.asksForEmoji(s));
 }
 
 test "an emoji the host can't draw is drawn from the system font's outline" {
@@ -297,5 +298,102 @@ test "an emoji the host can't draw is drawn from the system font's outline" {
         try testing.expectEqual(@as(u16, if (draws) 6 else 0), heart.glyphs[0].host);
         try testing.expectEqual(@as(u16, if (draws) 3 else 0), star.glyphs[0].host);
         if (!draws) for ([_]tt.Layout{ heart, star }) |lay| for (lay.glyphs) |g| try testing.expect(g.glyph != 0);
+    }
+}
+
+/// Text in "Inter", `text`; `root`'s fonts are the system's.
+fn textSystem(text: []const u8, root: ?[]const u8) tt.TextSystem {
+    var ts = tt.TextSystem.init(testing.allocator);
+    ts.db.scanned = true;
+    ts.db.bundled = @import("font_registry.zig").registered().len;
+    ts.db.addMemory(text);
+    if (root) |dir| ts.db.scanDir(dir);
+    return ts;
+}
+
+test "the emoji selector asks the host for emoji only" {
+    const gpa = testing.allocator;
+    const blank = try testfont.build(gpa, .{ .family = "Inter", .ranges = &.{ .{ 0x20, 0x7e }, .{ 0x2764, 0x2764 }, .{ 0xfe0f, 0xfe0f } } });
+    defer gpa.free(blank);
+    const without = try testfont.build(gpa, .{ .family = "Inter", .ranges = &.{ .{ 0x20, 0x7e }, .{ 0x2764, 0x2764 } } });
+    defer gpa.free(without);
+    for ([_][]const u8{ blank, without }, [_]usize{ 2, 1 }) |text, letter_glyphs| {
+        var ts = textSystem(text, null);
+        defer ts.deinit();
+        var host: Fake = .{};
+        ts.fallback_glyphs = host.hooks();
+        // A letter has no emoji to be: it stays text, and a selector the
+        // font lacks shows no box.
+        const letter = ts.layout("a\u{fe0f}", .{ .size = 20 });
+        try testing.expectEqual(letter_glyphs, letter.glyphs.len);
+        for (letter.glyphs) |g| try testing.expect(g.host == 0 and g.glyph != 0);
+        try testing.expectEqual(0, host.measured);
+        // A heart the font has is text without the selector, the host's with.
+        try testing.expectEqual(0, ts.layout("\u{2764}", .{ .size = 20 }).glyphs[0].host);
+        const heart = ts.layout("\u{2764}\u{fe0f}", .{ .size = 20 });
+        try testing.expectEqual(1, heart.glyphs.len);
+        try testing.expectEqual(6, heart.glyphs[0].host);
+    }
+}
+
+test "an emoji too large for the host's pixels is drawn from its outline" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    // The text font has the heart; only a system font has the star.
+    const text = try testfont.build(gpa, .{ .family = "Inter", .ranges = &.{ .{ 0x20, 0x7e }, .{ 0x2764, 0x2764 }, .{ 0xfe0f, 0xfe0f } } });
+    defer gpa.free(text);
+    const outlines = try testfont.build(gpa, .{ .family = "Outlines", .ranges = &.{.{ 0x2b50, 0x2b50 }} });
+    defer gpa.free(outlines);
+    try tmp.dir.writeFile(io, .{ .sub_path = "outlines.ttf", .data = outlines });
+    const Square = struct {
+        fn box(_: ?*anyopaque, _: []const u8, px: f32) ?fallback.Raster {
+            const side: u32 = @intFromFloat(px);
+            return .{ .width = side, .height = side, .ascent = px, .left = 0 };
+        }
+    };
+    var ts = textSystem(text, root);
+    defer ts.deinit();
+    ts.db.system_draws_color = true;
+    var host: Fake = .{};
+    var hooks = host.hooks();
+    hooks.box = Square.box;
+    ts.fallback_glyphs = hooks;
+    // 512 pixels fit, 513 don't; the same text at another scale is shaped anew.
+    for ([_]f32{ 2, 2.00390625, 2 }, [_]bool{ true, false, true }) |scale, hosted| {
+        ts.setScale(scale);
+        const heart = ts.layout("\u{2764}\u{fe0f}", .{ .size = 256 });
+        try testing.expectEqual(@as(usize, if (hosted) 1 else 2), heart.glyphs.len);
+        try testing.expectEqual(!hosted, heart.glyphs[0].glyph != 0);
+        const star = ts.layout("\u{2b50}", .{ .size = 256 });
+        try testing.expectEqual(@as(u16, if (hosted) 3 else 0), star.glyphs[0].host);
+        // Android's color fonts may have blank outlines: it stays missing.
+        if (!@import("builtin").abi.isAndroid()) try testing.expectEqual(!hosted, star.glyphs[0].glyph != 0);
+    }
+}
+
+test "the fonts are searched again only for what was left to the host" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    const text = try testfont.build(gpa, .{ .family = "Inter" });
+    defer gpa.free(text);
+    // A star and a check mark, in color.
+    const emoji = try testfont.build(gpa, .{ .family = "Test Emoji", .ranges = &.{ .{ 0x2713, 0x2713 }, .{ 0x2b50, 0x2b50 } }, .colr = true });
+    defer gpa.free(emoji);
+    try tmp.dir.writeFile(io, .{ .sub_path = "emoji.ttf", .data = emoji });
+    var ts = textSystem(text, root);
+    defer ts.deinit();
+    ts.db.system_draws_color = true;
+    for ([_]u21{ 0x65e5, 0x2713, 0x2b50 }, [_]bool{ true, false, false }) |cp, known| {
+        try testing.expectEqual(null, ts.db.fallback(cp, 400));
+        try testing.expectEqual(known, ts.db.found.contains(.{ .cp = cp, .weight = 400, .host = false }));
+        if (!@import("builtin").abi.isAndroid()) try testing.expectEqual(@as(?u32, if (known) null else 1), ts.db.outline(cp, 400));
     }
 }

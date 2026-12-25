@@ -138,8 +138,9 @@ pub const TextSystem = struct {
         const changed = scale != self.scale;
         self.scale = scale;
         self.atlas.setScale(scale);
-        // Grid-fitted advances are whole device pixels at one scale.
-        if (native_windows and changed) {
+        // Grid-fitted advances are whole device pixels at one scale, and what
+        // the host draws depends on its size in them.
+        if ((native_windows or self.fallback_glyphs != null) and changed) {
             freeLayouts(self.gpa, &self.layouts);
             freeLayouts(self.gpa, &self.previous);
             self.wraps.clear(self.gpa);
@@ -397,16 +398,18 @@ pub const TextSystem = struct {
                     g = rf.font.glyphIndex(cp);
                 }
             };
-            // A text font's blank emoji selector: the character is the host's.
-            const told = cp == 0xfe0f and !rf.font.t.color;
-            if ((g == 0 or told) and cp > 0x20) if (self.fallback_glyphs) |h| {
+            const selector = cp == 0xfe0f;
+            if ((g == 0 or (selector and !rf.font.t.color)) and cp > 0x20) if (self.fallback_glyphs) |h| {
+                const chars = s[cluster.start..cluster.end];
+                // A text font's blank emoji selector leaves an emoji to the
+                // host; after a character with none, it is nothing.
+                const wanted = !selector or glyph_fallback.asksForEmoji(chars);
                 // A missing mark can follow a base we've already emitted.
                 // Replace all glyphs of that cluster when the host shapes it.
-                if (!cluster.tried) {
+                if (wanted and !cluster.tried) {
                     cluster.tried = true;
-                    const chars = s[cluster.start..cluster.end];
                     const w = if (chars.len <= std.math.maxInt(u16)) h.measure(h.ctx, chars, size) else 0;
-                    if (w > 0) {
+                    if (w > 0 and glyph_fallback.fits(h, chars, size * self.scale)) {
                         out.shrinkRetainingCapacity(cluster.glyphs);
                         try out.append(self.gpa, .{ .font = id, .glyph = 0, .x = cluster.pen, .y = 0, .index = @intCast(offset + cluster.start), .host = @intCast(chars.len) });
                         x = cluster.pen + w;
@@ -414,6 +417,10 @@ pub const TextSystem = struct {
                         i = cluster.end;
                         continue;
                     }
+                }
+                if (g == 0 and !wanted) {
+                    i += n;
+                    continue;
                 }
                 if (g == 0) if (self.db.outline(cp, f.weight)) |face| {
                     const fid = self.runFont(face, size, style.italic, f.weight);
