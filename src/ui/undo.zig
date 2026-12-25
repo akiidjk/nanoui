@@ -18,13 +18,17 @@ const Snap = struct {
     }
 
     fn set(s: *Snap, gpa: std.mem.Allocator, bytes: []const u8, caret: usize) !void {
-        s.bytes = try gpa.realloc(s.bytes, bytes.len);
-        @memcpy(s.bytes, bytes);
-        s.caret = @min(caret, bytes.len);
+        // Not `realloc`, which can leave the old text behind in freed memory.
+        const copy = try gpa.dupe(u8, bytes);
+        s.deinit(gpa);
+        s.* = .{ .bytes = copy, .caret = @min(caret, bytes.len) };
     }
 
     fn deinit(s: *Snap, gpa: std.mem.Allocator) void {
-        gpa.free(s.bytes);
+        // `free` would overwrite the wiped bytes in a safe build and hide
+        // from the test below that a fast build needs the wipe.
+        std.crypto.secureZero(u8, s.bytes);
+        if (s.bytes.len > 0) gpa.rawFree(s.bytes, .of(u8), @returnAddress());
         s.* = .{};
     }
 };
@@ -40,6 +44,8 @@ pub const History = struct {
     group: bool = false,
     /// Undo or redo ran in this event: nothing to record after it.
     restored: bool = false,
+    /// The text is a password's (`TextBuffer.secret`): nothing is recorded.
+    secret: bool = false,
 
     fn slot(h: *History, i: usize) *Snap {
         return &h.snaps[(h.first + i) % depth];
@@ -47,7 +53,13 @@ pub const History = struct {
 
     pub fn deinit(h: *History, gpa: std.mem.Allocator) void {
         h.discardAfter(gpa, 0);
-        h.* = .{};
+        h.* = .{ .secret = h.secret };
+    }
+
+    /// Wipes what is recorded, and records nothing while `secret`.
+    pub fn forget(h: *History, gpa: std.mem.Allocator) void {
+        h.secret = true;
+        h.deinit(gpa);
     }
 
     fn discardAfter(h: *History, gpa: std.mem.Allocator, keep: usize) void {
@@ -76,6 +88,7 @@ pub const History = struct {
     /// the app set since).
     pub fn begin(h: *History, gpa: std.mem.Allocator, text: []const u8, caret: usize) void {
         h.restored = false;
+        if (h.secret) return;
         if (h.count == 0 or !std.mem.eql(u8, h.slot(h.at).text(), text)) {
             h.push(gpa, text, caret);
             h.group = false;
@@ -84,7 +97,7 @@ pub const History = struct {
 
     /// After an event: records the change, joining a run of typing.
     pub fn commit(h: *History, gpa: std.mem.Allocator, text: []const u8, caret: usize, changed: bool, typing: bool) void {
-        if (h.restored) return;
+        if (h.restored or h.secret) return;
         if (!changed) {
             if (h.count > 0 and caret != h.slot(h.at).caret) h.group = false;
             return;
@@ -173,4 +186,19 @@ test "long UTF-8 edits retain complete states for undo and redo" {
     const after = h.redo() orelse return error.MissingRedo;
     try std.testing.expectEqualStrings(&edited, after.text());
     try std.testing.expectEqual(edited.len, after.caret);
+}
+
+test "a forgotten history leaves no copy of its text in the memory it freed" {
+    var memory: [4096]u8 = @splat(0);
+    var fixed: std.heap.FixedBufferAllocator = .init(&memory);
+    const gpa = fixed.allocator();
+    var h: History = .{};
+    const secret = "correct horse battery";
+    h.begin(gpa, "", 0);
+    for (1..secret.len + 1) |n| h.commit(gpa, secret[0..n], n, true, true);
+    h.commit(gpa, secret ++ "!", 0, true, false);
+    try std.testing.expect(std.mem.find(u8, &memory, secret) != null);
+    h.forget(gpa);
+    // Any four bytes of it: shorter snapshots were freed along the way.
+    for (0..secret.len - 3) |i| try std.testing.expect(std.mem.find(u8, &memory, secret[i..][0..4]) == null);
 }

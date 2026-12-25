@@ -97,6 +97,7 @@ pub const Surface = struct {
         // Emoji, whose colors nanoui's fonts can't draw, by GTK's own text.
         @import("glyphs.zig").install(&self.text);
         self.ctx = .init(gpa, &self.text);
+        self.ctx.clipboard = .system;
         self.ctx.renderer = if (self.gl) "OpenGL" else "CPU";
         self.ctx.input.window_active = window.isFocused();
         self.active_signal = g.g_signal_connect_data(window.gtkwindow.?, "notify::is-active", @ptrCast(&onActive), self, null, 0);

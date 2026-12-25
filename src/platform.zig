@@ -54,16 +54,22 @@ fn stopMainLoop(_: ?*anyopaque) callconv(.c) void {
     CFRunLoopStop(CFRunLoopGetMain());
 }
 
-/// Writes text to the system's clipboard.
-pub fn clipboardWrite(text: []const u8) void {
-    switch (os) {
-        .macos => @import("desktop.zig").clipboard.writeText(text),
-        .ios => @import("ios/desktop.zig").clipboard.writeText(text),
-        .linux => if (android) @import("android/desktop.zig").clipboard.writeText(text) else @import("linux/desktop.zig").clipboard.writeText(text),
-        .windows => @import("windows/desktop.zig").clipboard.writeText(text),
-        else => {},
-    }
-}
+/// The system's clipboard; one that holds nothing where there is none.
+pub const clipboard = switch (os) {
+    .macos => @import("desktop.zig").clipboard,
+    .ios => @import("ios/desktop.zig").clipboard,
+    .linux => if (android) @import("android/desktop.zig").clipboard else @import("linux/desktop.zig").clipboard,
+    .windows => @import("windows/desktop.zig").clipboard,
+    else => struct {
+        pub fn writeText(_: []const u8) void {}
+        pub fn readImage(_: std.mem.Allocator) !?[]u8 {
+            return null;
+        }
+        pub fn readFiles(_: std.mem.Allocator) !?[][]u8 {
+            return null;
+        }
+    },
+};
 
 /// Android: the app's thread's loop for `seconds` (elsewhere, a sleep).
 fn androidRunFor(seconds: f64) void {

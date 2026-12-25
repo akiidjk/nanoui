@@ -167,6 +167,7 @@ pub const Surface = struct {
         errdefer wake.unregister(self);
         if (text.portable and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
         self.ctx = .init(gpa, &self.text);
+        self.ctx.clipboard = .system;
         self.ctx.waker = .{ .ctx = self, .wake = thread_wake.fromContext };
         // `keyUp:` reaches the view (surface_keys.zig).
         self.ctx.key_up_supported = true;
