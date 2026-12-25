@@ -1,7 +1,9 @@
 //! Pictures from their sources, for the atlas (`images.zig`): headers read,
-//! encoded pictures decoded (ImageIO on Apple systems, nanoui's own PNG, JPEG
-//! and GIF decoders elsewhere), caller-held pixels copied, and each scaled
-//! down to the side it is kept at. SVG is drawn in `images_svg.zig`.
+//! encoded pictures decoded (ImageIO on Apple systems, nanoui's own PNG and
+//! JPEG decoders elsewhere, its GIF decoder on all: `gif_anim.zig` goes on from
+//! the first frame, and ImageIO refuses some GIFs whole), caller-held pixels
+//! copied, and each scaled down to the side it is kept at. SVG is drawn in
+//! `images_svg.zig`.
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -33,7 +35,7 @@ pub fn decodes(mime_in: []const u8) bool {
 }
 
 pub fn probeHeader(bytes: []const u8) ?Info {
-    if (!portable) {
+    if (!portable and !gif_decode.matches(bytes)) {
         const d = imageio.dimensions(bytes) orelse return null;
         return .{ .width = d.width, .height = d.height };
     }
@@ -69,7 +71,7 @@ const Raw = struct { width: u32, height: u32, bgra: []u8 };
 /// needed on the way is wiped, as `Decoded.deinit` wipes the picture.
 pub fn load(caller: std.mem.Allocator, bytes: []const u8, side: u32) !Decoded {
     const gpa = wiping(&caller);
-    if (!portable) {
+    if (!portable and !gif_decode.matches(bytes)) {
         const f = try imageio.decodeFit(gpa, bytes, side);
         return .{ .width = f.width, .height = f.height, .w = f.w, .h = f.h, .bgra = f.bgra };
     }
@@ -112,16 +114,16 @@ pub fn loadPixels(caller: std.mem.Allocator, p: Source.Pixels, side: u32) !Decod
 }
 
 fn decode(gpa: std.mem.Allocator, bytes: []const u8) !Raw {
+    if (gif_decode.matches(bytes)) {
+        const d = try gif_decode.decode(gpa, bytes);
+        return .{ .width = d.width, .height = d.height, .bgra = d.bgra };
+    }
     if (!portable) {
         const d = try imageio.decode(gpa, bytes);
         return .{ .width = d.width, .height = d.height, .bgra = d.bgra };
     }
     if (jpeg_decode.matches(bytes)) {
         const d = try jpeg_decode.decode(gpa, bytes);
-        return .{ .width = d.width, .height = d.height, .bgra = d.bgra };
-    }
-    if (gif_decode.matches(bytes)) {
-        const d = try gif_decode.decode(gpa, bytes);
         return .{ .width = d.width, .height = d.height, .bgra = d.bgra };
     }
     const d = try png_decode.decode(gpa, bytes);

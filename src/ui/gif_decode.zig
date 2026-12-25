@@ -1,10 +1,9 @@
-//! GIF to pixels, where nanoui decodes images itself (Linux, Windows, Android,
-//! and `-Dportable`): the first frame of a GIF87a or GIF89a, composited on
-//! transparent at its offset in the logical screen. Global and local palettes,
-//! interlacing and the transparency index are honored; the background color is
-//! not (browsers ignore it too). Later frames are `gif_anim.zig`'s, which reads
-//! them with what is here, on every platform. Out: premultiplied BGRA, as the
-//! renderers draw.
+//! GIF to pixels, on every platform: the first frame of a GIF87a or GIF89a,
+//! composited on transparent at its offset in the logical screen. Global and
+//! local palettes, interlacing and the transparency index are honored; the
+//! background color is not (browsers ignore it too). Later frames are
+//! `gif_anim.zig`'s, which reads them with what is here. Out: premultiplied
+//! BGRA, as the renderers draw.
 //!
 //! Bytes come from arbitrary web servers. The dictionary and its stack have
 //! fixed sizes, every code is checked before use and decoding ends when the

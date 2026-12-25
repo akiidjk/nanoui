@@ -254,6 +254,18 @@ fn paint(im: *Images, gifs: []const []const u8, now: f64) !void {
     im.endPaint(out.items);
 }
 
+test "a large GIF shows on every platform, however small its file" {
+    const gpa = testing.allocator;
+    const dot: @import("gif_anim_test.zig").Spec = .{ .w = 1, .h = 1, .px = &.{1} };
+    const bytes = try build(1200, 800, 0, &.{ dot, dot });
+    defer gpa.free(bytes);
+    const d = try ui.decodeImage(gpa, bytes, 1200);
+    defer d.deinit(gpa);
+    try testing.expectEqual([4]u32{ 1200, 800, 1200, 800 }, [4]u32{ d.width, d.height, d.w, d.h });
+    try testing.expectEqual(green, d.bgra[0..4].*);
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, d.bgra[4..8].*);
+}
+
 test "players hold at most max_bytes: those out of view go first, and one too many shows still" {
     const gpa = testing.allocator;
     // 5 MB of player each: three fit.
