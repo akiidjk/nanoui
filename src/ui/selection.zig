@@ -46,6 +46,8 @@ pub const Selection = struct {
     /// are under it, and the pointer is not on them.
     cover: ?u32 = null,
     cover_seen: bool = false,
+    /// The pointer is on a link in the text: its cursor is the link's.
+    on_link: bool = false,
     /// A finger, not a pointer: a press doesn't select (it may be a scroll),
     /// holding or tapping twice does, and the ends have handles.
     touch: bool = false,
@@ -128,7 +130,7 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
         s.hit_line = .{ start, end };
         s.hit_str = str;
         // Over text that selects: the text cursor, as over a text field.
-        c.cursor_text = true;
+        if (!s.on_link) c.cursor_text = true;
     } else if (y + lh <= m.y) s.below = .{ .id = id, .at = end };
     const r = s.range(id, str.len) orelse return;
     if (s.ordered()) |o| {
@@ -201,6 +203,7 @@ pub fn beginPaint(c: anytype) void {
     s.below = null;
     s.cover = null;
     s.cover_seen = false;
+    s.on_link = false;
     s.start_rect = null;
     s.end_rect = null;
     if (c.hot != 0) {
@@ -209,6 +212,11 @@ pub fn beginPaint(c: anytype) void {
         } else for (c.nodes.items, 0..) |n, i| if (n.id == c.hot) {
             s.cover = @intCast(i);
             break;
+        };
+        // A link is part of its text, not over it.
+        if (s.cover) |k| if (@import("rich_links.zig").textOf(c, k)) |t| {
+            s.cover = t;
+            s.on_link = true;
         };
     }
 }
@@ -255,6 +263,7 @@ pub fn afterPaint(c: anytype) void {
         };
     }
     if (!c.input.down) s.dragging = false;
-    // While selecting, the text cursor wherever the pointer goes.
-    if (s.dragging) c.cursor_text = true;
+    // While selecting, the text cursor wherever the pointer goes; a press
+    // on a link selects once it moves.
+    if (s.dragging and (s.moved or !s.on_link)) c.cursor_text = true;
 }

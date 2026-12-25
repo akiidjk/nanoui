@@ -108,6 +108,7 @@ src/ui/layout.zig     flexbox: measure, arrange, grow, shrink, absolute, scroll
 src/ui/paint.zig      tree → GPU instances, clipping, culling, scrollbars
 src/ui/frame.zig      one frame, shared by windows and the Tester; frame stats
 src/ui/widgets.zig    boxes, text, icons, buttons, toggles, sliders, …
+src/ui/rich_links.zig links within rich text (ui.richTextInteractive): placed by paint, line by line
 src/ui/div.zig        GPUI-style elements: ui.div(c).row().gap(8)…
 src/ui/list.zig       virtualized list (GPUI's uniform_list)
 src/ui/textfield.zig  the text field: selection, composition, clipboard

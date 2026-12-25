@@ -56,6 +56,8 @@ pub const Content = union(enum) {
         lines: []const text.Line = &.{},
         /// Colored byte ranges, sorted; the rest is drawn in `color`.
         spans: []const types.Span = &.{},
+        /// The links within it (`rich_links.zig`), in order.
+        links: []const @import("rich_links.zig").Link = &.{},
         cut_lay: ?text.Layout = null,
         /// The whole string when layout cut `str` to fit its box
         /// (`TextStyle.truncate`, `max_lines`); empty when it fits.
