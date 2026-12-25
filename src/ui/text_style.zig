@@ -18,6 +18,9 @@ pub const Span = struct {
     background: ?Color = null,
     underline: bool = false,
     strike: bool = false,
+    /// Where it goes: `ui.richTextInteractive` makes it a link, `ui.richText`
+    /// ignores it. It doesn't change how the text is shaped or drawn.
+    link: ?[]const u8 = null,
 
     /// Whether it changes the font, so the text is shaped with its runs.
     pub fn styled(s: Span) bool {

@@ -241,7 +241,8 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         c.addHit(n.id, index, visible, true);
     }
     const first = out.items.len;
-    var child = n.first_child;
+    // The boxes under a text are its links, placed with its lines.
+    var child = if (n.content == .text) none else n.first_child;
     const inner_scrolled = scrolled + if (st.scroll) c.scroll.get(n.id) orelse 0 else 0;
     const fade = @import("scroll_fade.zig");
     const edges = if (st.scroll) fade.Edges.of(r.h, c.scroll.get(n.id) orelse 0, c.scroll_max.get(n.id) orelse 0, st.scroll_edge_fade) else fade.Edges{};
@@ -353,6 +354,8 @@ fn scaleItems(items: []metal.Instance, box: types.Rect, s: f32, anchor: types.Po
 
 fn paintText(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, n: *const ctx_mod.Node, t: *const ctx_mod.Content.Text, clip4: [4]f32, opacity: f32, selectable: bool, moving: bool) void {
     const sel: ?Sel = if (selectable) .{ .id = n.id, .index = index, .x0 = n.rect.x, .x1 = n.rect.x + n.rect.w } else null;
+    // Its glyphs may reach past a box that a row shrank.
+    if (sel != null and n.rect.y < clip4[3] and n.rect.y + n.rect.h > clip4[1] and n.rect.x < clip4[2] and n.rect.x + @max(n.rect.w, n.measured.w) > clip4[0]) @import("selection.zig").gather(c, n.id, t.str);
     const inner = n.rect.inset(n.style.padding);
     const inner_right = n.rect.x + n.rect.w;
     const f = c.text.font(t.style);
@@ -436,10 +439,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
     if (y > clip4[3] or y + lh < clip4[1] or origin_x > clip4[2]) {
         if (sel) |s| if (y + lh <= c.input.mouse.y) {
             c.selection.below = .{ .id = s.id, .at = end };
-            const count: u32 = @intCast(c.selection.next_order.count());
-            if (c.selection.next_order.getOrPut(c.gpa, s.id) catch null) |g| if (!g.found_existing) {
-                g.value_ptr.* = count;
-            };
+            @import("selection.zig").note(c, s.id);
         };
         if (y > clip4[3] + skirt or y + lh < clip4[1] - skirt or origin_x > clip4[2]) return;
     }
@@ -463,6 +463,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
     const baseline = if (gpui_snap) halfTowardZero(raw_baseline * scale) / scale else if (moving) raw_baseline else snap(raw_baseline, scale);
     const base = metal.color4(t.color.alpha(opacity));
     if (sel) |s| if (y <= clip4[3] and y + lh >= clip4[1]) @import("selection.zig").line(c, out, s.id, s.index, t.str, start, end, lay, x, y, lh, s.x0, s.x1, clip4);
+    if (t.links.len > 0) @import("rich_links.zig").line(c, out, t.links, start, end, lay, .{ .x = x, .y = y, .w = lay.width, .h = lh }, if (limit) |l| .{ clip4[0], clip4[1], @min(clip4[2], l.end), clip4[3] } else clip4, opacity);
     if (t.spans.len > 0) @import("paint_decor.zig").decorations(c, out, &t, lay, start, end, x, .{ .top = y, .h = lh, .baseline = baseline }, f, clip4, opacity);
     out.ensureUnusedCapacity(c.gpa, lay.glyphs.len) catch {};
     var span_i: usize = 0;

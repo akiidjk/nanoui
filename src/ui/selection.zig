@@ -9,6 +9,7 @@ const types = @import("types.zig");
 const gpu = @import("gpu.zig");
 const text_mod = @import("text.zig");
 const text_selection = @import("text_selection.zig");
+const floorBoundary = @import("utf8.zig").floorBoundary;
 
 pub const Point = struct { id: u64, at: usize };
 
@@ -35,7 +36,6 @@ pub const Selection = struct {
     next_order: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     /// The selected text as last painted, for Copy.
     text: std.ArrayList(u8) = .empty,
-    last_id: u64 = 0,
     /// Where selectable lines were painted, for the pointer's cursor
     /// between frames.
     lines: std.ArrayList(types.Rect) = .empty,
@@ -46,6 +46,8 @@ pub const Selection = struct {
     /// are under it, and the pointer is not on them.
     cover: ?u32 = null,
     cover_seen: bool = false,
+    /// The pointer is on a link in the text: its cursor is the link's.
+    on_link: bool = false,
     /// A finger, not a pointer: a press doesn't select (it may be a scroll),
     /// holding or tapping twice does, and the ends have handles.
     touch: bool = false,
@@ -81,8 +83,9 @@ pub const Selection = struct {
         return if (s.before(b, a)) .{ b, a } else .{ a, b };
     }
 
-    /// The selected bytes of text `id` (`len` long), or null.
-    fn range(s: *const Selection, id: u64, len: usize) ?[2]usize {
+    /// The selected bytes of text `id`, or null: whole characters, though
+    /// `str` may not be the text the ends were set in.
+    fn range(s: *const Selection, id: u64, str: []const u8) ?[2]usize {
         var lo = s.anchor orelse return null;
         var hi = s.focus orelse return null;
         if (s.before(hi, lo)) std.mem.swap(Point, &lo, &hi);
@@ -90,23 +93,39 @@ pub const Selection = struct {
         const olo = s.order.get(lo.id) orelse return null;
         const ohi = s.order.get(hi.id) orelse return null;
         if (o < olo or o > ohi) return null;
-        const from = if (o == olo) lo.at else 0;
-        const to = if (o == ohi) hi.at else len;
+        const from = if (o == olo) floorBoundary(str, lo.at) else 0;
+        const to = if (o == ohi) floorBoundary(str, hi.at) else str.len;
         if (to <= from) return null;
         return .{ from, to };
     }
 };
 
-/// Called by paint for each line `[start, end)` of selectable text `id`,
-/// laid out as `lay` at (x, y), `lh` high, in a box spanning `bx`…`bx_end`:
-/// notes where the pointer is, draws the highlight, gathers the text.
-pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, str: []const u8, start: usize, end: usize, lay: text_mod.Layout, x: f32, y: f32, lh: f32, bx: f32, bx_end: f32, clip4: [4]f32) void {
-    _ = index;
+/// Text `id` takes its place in the reading order.
+pub fn note(c: anytype, id: u64) void {
     const s = &c.selection;
     const count: u32 = @intCast(s.next_order.count());
     if (s.next_order.getOrPut(c.gpa, id) catch null) |g| if (!g.found_existing) {
         g.value_ptr.* = count;
     };
+}
+
+/// Called by paint for each selectable text that shows, if only in part:
+/// gathers what is selected of it from its source, so what is copied has
+/// neither the breaks of its wrapping nor gaps where it is scrolled out.
+pub fn gather(c: anytype, id: u64, str: []const u8) void {
+    note(c, id);
+    const s = &c.selection;
+    const r = s.range(id, str) orelse return;
+    if (s.text.items.len > 0) s.text.append(c.gpa, '\n') catch {};
+    s.text.appendSlice(c.gpa, str[r[0]..r[1]]) catch {};
+}
+
+/// Called by paint for each line `[start, end)` of selectable text `id`,
+/// laid out as `lay` at (x, y), `lh` high, in a box spanning `bx`…`bx_end`:
+/// notes where the pointer is and draws the highlight.
+pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, str: []const u8, start: usize, end: usize, lay: text_mod.Layout, x: f32, y: f32, lh: f32, bx: f32, bx_end: f32, clip4: [4]f32) void {
+    _ = index;
+    const s = &c.selection;
     // Where the pointer finds the line: a little past its box's sides.
     const area: types.Rect = .{ .x = bx - 6, .y = y, .w = bx_end - bx + 12, .h = lh };
     // Under a box drawn over it, the line is not there for the pointer
@@ -128,9 +147,9 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
         s.hit_line = .{ start, end };
         s.hit_str = str;
         // Over text that selects: the text cursor, as over a text field.
-        c.cursor_text = true;
+        if (!s.on_link) c.cursor_text = true;
     } else if (y + lh <= m.y) s.below = .{ .id = id, .at = end };
-    const r = s.range(id, str.len) orelse return;
+    const r = s.range(id, str) orelse return;
     if (s.ordered()) |o| {
         const rect = struct {
             fn f(l: text_mod.Layout, ox: f32, oy: f32, h: f32, at: usize) types.Rect {
@@ -160,9 +179,6 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
             if (visible.w > 0 and visible.h > 0) s.selected_lines.append(c.gpa, visible) catch {};
         }
     }
-    if (s.text.items.len > 0 and s.last_id != 0) s.text.append(c.gpa, '\n') catch {};
-    s.text.appendSlice(c.gpa, str[a..b]) catch {};
-    s.last_id = id;
 }
 
 fn xAt(lay: text_mod.Layout, at: usize) f32 {
@@ -201,6 +217,7 @@ pub fn beginPaint(c: anytype) void {
     s.below = null;
     s.cover = null;
     s.cover_seen = false;
+    s.on_link = false;
     s.start_rect = null;
     s.end_rect = null;
     if (c.hot != 0) {
@@ -209,6 +226,11 @@ pub fn beginPaint(c: anytype) void {
         } else for (c.nodes.items, 0..) |n, i| if (n.id == c.hot) {
             s.cover = @intCast(i);
             break;
+        };
+        // A link is part of its text, not over it.
+        if (s.cover) |k| if (@import("rich_links.zig").textOf(c, k)) |t| {
+            s.cover = t;
+            s.on_link = true;
         };
     }
 }
@@ -255,6 +277,7 @@ pub fn afterPaint(c: anytype) void {
         };
     }
     if (!c.input.down) s.dragging = false;
-    // While selecting, the text cursor wherever the pointer goes.
-    if (s.dragging) c.cursor_text = true;
+    // While selecting, the text cursor wherever the pointer goes; a press
+    // on a link selects once it moves.
+    if (s.dragging and (s.moved or !s.on_link)) c.cursor_text = true;
 }

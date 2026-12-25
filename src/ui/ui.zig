@@ -237,6 +237,9 @@ pub const SvgOptions = widgets.SvgOptions;
 pub const text = widgets.text;
 pub const textf = widgets.textf;
 pub const richText = widgets.richText;
+pub const richTextInteractive = @import("rich_links.zig").richTextInteractive;
+pub const RichTextOptions = @import("rich_links.zig").Options;
+pub const RichTextResult = @import("rich_links.zig").Result;
 pub const Span = types.Span;
 pub const heading = widgets.heading;
 pub const icon = widgets.icon;
@@ -471,6 +474,8 @@ test {
     _ = @import("keymap.zig");
     _ = @import("undo.zig");
     _ = @import("tests_cursor.zig");
+    _ = @import("tests_rich_links.zig");
+    _ = @import("tests_selection_copy.zig");
     // CoreText's fast path, on macOS.
     if (!@import("text.zig").portable) {
         _ = @import("shaper.zig");
