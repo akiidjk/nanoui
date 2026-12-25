@@ -312,6 +312,21 @@ test "in text that selects, a click opens a link and a drag selects across it" {
     try testing.expectEqual(2, p.clicks);
 }
 
+test "a double click on a link opens it once, and selects the word" {
+    const str = "before the link after";
+    const spans = [_]ui.Span{span(str, "the link", "https://a.example")};
+    var p: Page = .{ .str = str, .spans = &spans, .selectable = true };
+    var t: ui.Tester = undefined;
+    try start(&t, &p, 400);
+    defer t.deinit();
+    var buf: [2]ui.Rect = undefined;
+    const r = areas(&t, 0, &buf)[0];
+    t.doubleClick(r.x + 4, r.y + r.h / 2);
+    t.textOps(&.{.{ .command = .copy }});
+    try testing.expectEqual(1, p.clicks);
+    try testing.expectEqualStrings("the", t.clipboard.items);
+}
+
 test "a link's tooltip is where it goes, only while the pointer is on it" {
     const spans = [_]ui.Span{span(wrapped, "link that is long enough to wrap over lines", "https://a.example")};
     var p: Page = .{ .str = wrapped, .spans = &spans, .tooltip = .{ .delay = 0.1 } };

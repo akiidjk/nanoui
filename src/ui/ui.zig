@@ -469,6 +469,7 @@ test {
     _ = @import("undo.zig");
     _ = @import("tests_cursor.zig");
     _ = @import("tests_rich_links.zig");
+    _ = @import("tests_selection_copy.zig");
     // CoreText's fast path, on macOS.
     if (!@import("text.zig").portable) {
         _ = @import("shaper.zig");

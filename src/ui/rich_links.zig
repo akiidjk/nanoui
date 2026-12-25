@@ -56,7 +56,8 @@ pub fn richTextInteractive(c: *Context, str: []const u8, spans: []const types.Sp
             result.hovered = first;
             if (opts.tooltip) |o| tooltip.tooltip(c, box, target, o);
         }
-        if (it.clicked) result.clicked = first;
+        // The second click of a double click selects its word.
+        if (it.clicked and !it.double_clicked) result.clicked = first;
     }
     c.node(index).content.text.links = links.items;
     return result;

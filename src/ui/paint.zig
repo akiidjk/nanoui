@@ -354,6 +354,8 @@ fn scaleItems(items: []metal.Instance, box: types.Rect, s: f32, anchor: types.Po
 
 fn paintText(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, n: *const ctx_mod.Node, t: *const ctx_mod.Content.Text, clip4: [4]f32, opacity: f32, selectable: bool, moving: bool) void {
     const sel: ?Sel = if (selectable) .{ .id = n.id, .index = index, .x0 = n.rect.x, .x1 = n.rect.x + n.rect.w } else null;
+    // Its glyphs may reach past a box that a row shrank.
+    if (sel != null and n.rect.y < clip4[3] and n.rect.y + n.rect.h > clip4[1] and n.rect.x < clip4[2] and n.rect.x + @max(n.rect.w, n.measured.w) > clip4[0]) @import("selection.zig").gather(c, n.id, t.str);
     const inner = n.rect.inset(n.style.padding);
     const inner_right = n.rect.x + n.rect.w;
     const f = c.text.font(t.style);
@@ -437,10 +439,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
     if (y > clip4[3] or y + lh < clip4[1] or origin_x > clip4[2]) {
         if (sel) |s| if (y + lh <= c.input.mouse.y) {
             c.selection.below = .{ .id = s.id, .at = end };
-            const count: u32 = @intCast(c.selection.next_order.count());
-            if (c.selection.next_order.getOrPut(c.gpa, s.id) catch null) |g| if (!g.found_existing) {
-                g.value_ptr.* = count;
-            };
+            @import("selection.zig").note(c, s.id);
         };
         if (y > clip4[3] + skirt or y + lh < clip4[1] - skirt or origin_x > clip4[2]) return;
     }
