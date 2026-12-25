@@ -221,13 +221,16 @@ pub const features = [_]Feature{
     },
     .{
         .name = "glyph_fallback hooks",
-        .why = "Windows draws emoji in outline.",
+        .why = "Windows: color from 8.1 on, and flags as letters, Segoe UI Emoji having no others.",
         .linux = .yes,
+        .windows = .yes,
         .android = .yes,
         .web = .yes,
         .evidence = &.{
             .{ .path = "src/web/web.zig", .needle = "glyph_fallback.Hooks", .want = .present },
             .{ .path = "src/linux/glyphs.zig", .needle = "text.fallback_glyphs = hooks()", .want = .present },
+            .{ .path = "src/windows/surface.zig", .needle = "self.glyphs.install(&self.text)", .want = .present },
+            .{ .path = "src/windows/glyphs.zig", .needle = "text.fallback_glyphs = .{", .want = .present },
             .{ .path = "src/android/surface.zig", .needle = "fallback_glyphs", .want = .present },
             .{ .path = "src/android/glyphs_model.zig", .needle = ") glyph_fallback.Hooks", .want = .present },
         },

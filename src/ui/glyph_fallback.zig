@@ -121,7 +121,8 @@ pub fn colored(text: []const u8) bool {
 /// have some in outline (DejaVu Sans has faces), which a host that draws
 /// colours is asked for instead.
 pub fn presentsEmoji(cp: u21) bool {
-    if (cp >= 0x1f000) return isPictographic(cp) or (cp >= 0x1f1e6 and cp <= 0x1f1ff);
+    // Pictographs, flags' letters, skin tones.
+    if (cp >= 0x1f000) return isPictographic(cp) or (cp >= 0x1f1e6 and cp <= 0x1f1ff) or (cp >= 0x1f3fb and cp <= 0x1f3ff);
     if (cp == 0xfe0f) return true;
     if (cp < 0x231a or cp > 0x2b55) return false;
     // Emoji_Presentation below U+1F000.
@@ -135,6 +136,18 @@ pub fn presentsEmoji(cp: u21) bool {
         .{ 0x2b1b, 0x2b1c }, .{ 0x2b50, 0x2b50 }, .{ 0x2b55, 0x2b55 },
     }) |range| if (cp >= range[0] and cp <= range[1]) return true;
     return false;
+}
+
+/// Whether a cluster is to be an emoji, not text: some character of it asks
+/// for one, and no text selector (U+FE0E) says otherwise.
+pub fn asksForEmoji(text: []const u8) bool {
+    var it = (std.unicode.Utf8View.init(text) catch return false).iterator();
+    var asks = false;
+    while (it.nextCodepoint()) |cp| {
+        if (cp == 0xfe0e) return false;
+        asks = asks or presentsEmoji(cp);
+    }
+    return asks;
 }
 
 /// Whether the host drew with its white paint alone: a glyph of no color,

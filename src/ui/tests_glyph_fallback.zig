@@ -246,6 +246,56 @@ test "which characters ask for an emoji" {
     try testing.expect(fallback.presentsEmoji(0x1f604));
     try testing.expect(fallback.presentsEmoji(0x26a1));
     try testing.expect(fallback.presentsEmoji(0xfe0f));
+    try testing.expect(fallback.presentsEmoji(0x1f3fd)); // a skin tone
     // Text unless the selector follows, a check mark, and plain text.
     for ([_]u21{ 0x2764, 0x2713, 'a', 0x65e5 }) |cp| try testing.expect(!fallback.presentsEmoji(cp));
+}
+
+test "which clusters ask for an emoji" {
+    for ([_][]const u8{ "\u{1f44d}", "\u{270a}\u{1f3fd}", "\u{2764}\u{fe0f}", "1\u{fe0f}\u{20e3}", "\u{1f1ee}\u{1f1f9}", "\u{2764}\u{fe0f}\u{200d}\u{1f525}" }) |s| {
+        try testing.expect(fallback.asksForEmoji(s));
+    }
+    // Told to be text, text unless told otherwise, plain text, not UTF-8.
+    for ([_][]const u8{ "\u{1f44d}\u{fe0e}", "\u{260e}", "\u{65e5}", "1", "", "\xff" }) |s| try testing.expect(!fallback.asksForEmoji(s));
+}
+
+test "an emoji the host can't draw is drawn from the system font's outline" {
+    // Android's color fonts may have blank outlines: there it stays missing.
+    if (@import("builtin").abi.isAndroid()) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    // The text font has the emoji selector, blank, as some do.
+    const text = try testfont.build(gpa, .{ .family = "Inter", .ranges = &.{ .{ 0x20, 0x7e }, .{ 0xfe0f, 0xfe0f } } });
+    defer gpa.free(text);
+    const outlines = try testfont.build(gpa, .{ .family = "Outlines", .ranges = &.{ .{ 0x2764, 0x2764 }, .{ 0x2b50, 0x2b50 } } });
+    defer gpa.free(outlines);
+    try tmp.dir.writeFile(io, .{ .sub_path = "outlines.ttf", .data = outlines });
+    const Refuses = struct {
+        fn measure(_: ?*anyopaque, _: []const u8, _: f32) f32 {
+            return 0;
+        }
+    };
+    for ([_]bool{ true, false }) |draws| {
+        var ts = tt.TextSystem.init(gpa);
+        defer ts.deinit();
+        ts.db.system_draws_color = true;
+        ts.db.scanned = true;
+        ts.db.bundled = @import("font_registry.zig").registered().len;
+        ts.db.addMemory(text);
+        ts.db.scanDir(root);
+        var host: Fake = .{};
+        var hooks = host.hooks();
+        if (!draws) hooks.measure = Refuses.measure;
+        ts.fallback_glyphs = hooks;
+        const heart = ts.layout("\u{2764}\u{fe0f}", .{ .size = 20 });
+        const star = ts.layout("\u{2b50}", .{ .size = 20 });
+        try testing.expectEqual(@as(usize, if (draws) 1 else 2), heart.glyphs.len);
+        try testing.expectEqual(@as(u16, if (draws) 6 else 0), heart.glyphs[0].host);
+        try testing.expectEqual(@as(u16, if (draws) 3 else 0), star.glyphs[0].host);
+        if (!draws) for ([_]tt.Layout{ heart, star }) |lay| for (lay.glyphs) |g| try testing.expect(g.glyph != 0);
+    }
 }

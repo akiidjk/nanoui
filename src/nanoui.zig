@@ -270,6 +270,8 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
     // System material selection and version fallbacks, without a native window.
     _ = @import("windows/tests_backdrop.zig");
+    // Emoji's boxes and pixels; on Windows, DirectWrite's own.
+    if (builtin.os.tag != .ios) _ = @import("windows/tests_glyphs.zig");
     _ = @import("backdrop_mac.zig");
     // An HDR output's display info, worked out on any host.
     if (builtin.os.tag != .ios) _ = @import("windows/hdr_output.zig");

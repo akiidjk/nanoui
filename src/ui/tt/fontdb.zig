@@ -10,6 +10,7 @@ const emoji = @import("../glyph_fallback.zig").presentsEmoji;
 const registry = @import("../font_registry.zig");
 const fontindex = @import("fontindex.zig");
 const fontmap = @import("fontmap.zig");
+const families = @import("font_families.zig");
 
 pub const Face = struct {
     path: []const u8,
@@ -42,19 +43,6 @@ pub const index_file = "font-index-v4.bin";
 /// Names earlier readers wrote. Nothing reads them again, so writing the
 /// current index removes them from the same cache directory.
 pub const retired_index_files = [_][]const u8{ "font-index-v1.bin", "font-index-v2.bin", "font-index-v3.bin" };
-/// Families tried when the theme names none (or one not installed):
-/// Android's own first there.
-const sans = (if (android) [_][]const u8{"Roboto"} else [_][]const u8{}) ++ [_][]const u8{ "Inter", "Geist", "Segoe UI", "Noto Sans", "Cantarell", "Ubuntu", "DejaVu Sans", "Liberation Sans", "Arial", "Helvetica" };
-const monos = (if (android) [_][]const u8{ "Droid Sans Mono", "Cutive Mono" } else [_][]const u8{}) ++ [_][]const u8{ "JetBrains Mono", "Geist Mono", "Cascadia Mono", "Consolas", "Noto Sans Mono", "DejaVu Sans Mono", "Ubuntu Mono", "Liberation Mono", "Menlo", "Courier New" };
-/// Families a CJK string needs when the UI family has no glyph for it:
-/// Windows, macOS and Linux each name theirs. Kept ahead of the symbol
-/// fallbacks so a hanzi never lands in a partial-coverage font.
-/// Android ships Noto Sans CJK only with CFF2 outlines, which are not read,
-/// so its Noto Serif CJK is the last resort there.
-const cjk = [_][]const u8{ "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "SimSun", "MS Gothic", "Noto Serif CJK SC", "Noto Serif CJK JP" };
-/// Where characters a font lacks are looked for first.
-const fallbacks = cjk ++ [_][]const u8{ "Noto Sans", "DejaVu Sans", "Segoe UI Symbol", "Noto Sans Symbols", "Noto Sans Symbols2", "Arial Unicode MS", "Symbola" };
-
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 
 fn env(name: [*:0]const u8) ?[]const u8 {
@@ -79,7 +67,7 @@ pub fn userFontDir(buf: []u8) ?[]const u8 {
     return if (std.fs.path.isAbsolute(dir)) dir else null;
 }
 
-const FallbackKey = struct { cp: u21, weight: u16 };
+const FallbackKey = struct { cp: u21, weight: u16, host: bool };
 
 pub const Db = struct {
     gpa: std.mem.Allocator,
@@ -492,7 +480,7 @@ pub const Db = struct {
     pub fn match(db: *Db, name: ?[]const u8, weight: u16, italic: bool, mono: bool) ?u32 {
         if (name) |n| if (db.family(n, weight, italic)) |f| return f;
         var variable: ?u32 = null;
-        for (if (mono) &monos else &sans) |n| if (db.family(n, weight, italic)) |f| {
+        for (if (mono) &families.monos else &families.sans) |n| if (db.family(n, weight, italic)) |f| {
             if (!db.onlyVariable(n)) return f;
             if (variable == null) variable = f;
         };
@@ -550,33 +538,45 @@ pub const Db = struct {
 
     /// A face that has `cp`, for text its font lacks.
     pub fn fallback(db: *Db, cp: u21, weight: u16) ?u32 {
-        const key = FallbackKey{ .cp = cp, .weight = weight };
+        return db.fallbackFor(cp, weight, db.system_draws_color);
+    }
+
+    /// A face for an emoji the system was left to draw and could not: its
+    /// plain outline. Not on Android, where those may be blank.
+    pub fn outline(db: *Db, cp: u21, weight: u16) ?u32 {
+        if (android or !db.system_draws_color) return null;
+        return db.fallbackFor(cp, weight, false);
+    }
+
+    /// `host`: what the system draws in color is passed by.
+    fn fallbackFor(db: *Db, cp: u21, weight: u16, host: bool) ?u32 {
+        const key = FallbackKey{ .cp = cp, .weight = weight, .host = host };
         if (db.found.get(key)) |f| return f;
-        const f = db.findFallback(cp, weight);
+        const f = db.findFallback(cp, weight, host);
         db.found.put(db.gpa, key, f) catch {};
         return f;
     }
 
     /// Whether `fallback` may answer with face `i`, read as `f`, for `cp`.
     /// A color font the app brought is the app's to draw, not the system's.
-    fn draws(db: *const Db, i: u32, f: *const font.Font, cp: u21) bool {
-        if (db.system_draws_color and (f.t.color or emoji(cp)) and db.faces.items[i].memory == null) return false;
+    fn draws(db: *const Db, i: u32, f: *const font.Font, cp: u21, host: bool) bool {
+        if (host and (f.t.color or emoji(cp)) and db.faces.items[i].memory == null) return false;
         return f.glyphIndex(cp) != 0;
     }
 
-    fn findFallback(db: *Db, cp: u21, weight: u16) ?u32 {
-        for (fallbacks) |n| if (db.family(n, weight, false)) |face| {
-            if (db.load(face)) |f| if (db.draws(face, f, cp)) return face;
+    fn findFallback(db: *Db, cp: u21, weight: u16, host: bool) ?u32 {
+        for (families.fallbacks) |n| if (db.family(n, weight, false)) |face| {
+            if (db.load(face)) |f| if (db.draws(face, f, cp, host)) return face;
         };
         // Any face at all: the loaded first, then the rest.
         var it = db.loaded.iterator();
-        while (it.next()) |e| if (!db.faces.items[e.key_ptr.*].private and db.draws(e.key_ptr.*, &e.value_ptr.*.font, cp)) return e.key_ptr.*;
+        while (it.next()) |e| if (!db.faces.items[e.key_ptr.*].private and db.draws(e.key_ptr.*, &e.value_ptr.*.font, cp, host)) return e.key_ptr.*;
         // Read, checked and let go unless it has it; a few dozen at most.
         var tries: usize = 0;
         for (0..db.faces.items.len) |i| {
             if (tries >= 48) break;
             if (db.loaded.contains(@intCast(i)) or db.faces.items[i].private) continue;
-            if (db.system_draws_color and emoji(cp) and db.faces.items[i].memory == null) continue;
+            if (host and emoji(cp) and db.faces.items[i].memory == null) continue;
             if (i > 0 and std.mem.eql(u8, db.faces.items[i - 1].style.name(), db.faces.items[i].style.name())) continue;
             tries += 1;
             const face = db.faces.items[i];
@@ -589,7 +589,7 @@ pub const Db = struct {
                 db.discardFailedFace(@intCast(i));
                 continue;
             };
-            if (db.draws(@intCast(i), &f, cp)) return @intCast(i);
+            if (db.draws(@intCast(i), &f, cp, host)) return @intCast(i);
         }
         return null;
     }
