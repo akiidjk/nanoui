@@ -148,8 +148,13 @@ pub const Renderer = struct {
             r.atlas_generation = mask_generation;
         }
         if (pictures.size > 0 and (pictures_generation != r.images_generation or pictures.size != r.images_size)) {
+            // Only the rows that changed, if the rest is there: a GIF writes a few every frame.
+            const partial = pictures.size == r.images_size and pictures.fresh_from == r.images_generation;
+            const y, const end = if (partial) pictures.fresh else .{ 0, pictures.size };
             if (pictures.size != r.images_size) r.replaceAtlas(pictures.size, true);
-            api.texture_write(r.images, &.{ .width = pictures.size, .height = pictures.size, .bytes_per_row = pictures.size * 4 }, pictures.pixels.ptr, @intCast(pictures.pixels.len));
+            const row = @as(usize, pictures.size) * 4;
+            const rows = pictures.pixels[y * row .. end * row];
+            if (rows.len > 0) api.texture_write(r.images, &.{ .width = pictures.size, .height = end - y, .bytes_per_row = pictures.size * 4, .y = y }, rows.ptr, @intCast(rows.len));
             r.images_generation = pictures_generation;
         }
     }

@@ -429,6 +429,14 @@ pub fn uploadAtlas(context: *Com, texture: *Com, pixels: []const u8, size: u32, 
     context.slot(*const fn (*Com, *Com, u32, ?*const anyopaque, [*]const u8, u32, u32) callconv(.winapi) void, UpdateSubresource)(context, texture, 0, null, pixels.ptr, @intCast(row), 0);
 }
 
+/// Copies the rows from `y` to `end` of a square BGRA `pixels` atlas alone.
+pub fn uploadRows(context: *Com, texture: *Com, pixels: []const u8, size: u32, y: u32, end: u32) void {
+    if (end <= y) return;
+    const box: Box = .{ .top = y, .right = size, .bottom = end };
+    const from = pixels[@as(usize, y) * size * 4 .. @as(usize, end) * size * 4];
+    context.slot(*const fn (*Com, *Com, u32, ?*const Box, [*]const u8, u32, u32) callconv(.winapi) void, UpdateSubresource)(context, texture, 0, &box, from.ptr, size * 4, 0);
+}
+
 /// A whole-texture shader resource view of `texture`.
 pub fn textureSrv(device: *Com, texture: *Com) ?*Com {
     var srv: ?*Com = null;

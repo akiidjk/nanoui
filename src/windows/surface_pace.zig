@@ -118,7 +118,8 @@ fn wantsBeat(s: *Surface) bool {
 pub fn afterBuild(s: *Surface, hot_changed: bool) void {
     const c = &s.ctx;
     s.hot_moving = hot_changed;
-    const next = next_frame.after(c.animating or hot_changed, c.frame_in, c.time_driven, seen(s));
+    const shown = seen(s);
+    const next = next_frame.after(c.animating or hot_changed, if (shown) c.frame_in else c.frame_in_hidden, c.time_driven, shown);
     if (next == .beat and !s.ticking) startTicking(s);
     // Cancel superseded caret deadlines, even on blur or selection.
     if (s.window.hwnd) |h| _ = w.KillTimer(h, later_timer);

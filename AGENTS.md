@@ -146,7 +146,8 @@ src/ui/gl.zig         OpenGL's functions, loaded with dlopen
 src/ui/images.zig     pictures (ui.image): decoded once, packed in a BGRA atlas;
                       images_decode: from their sources; images_room: shelves, room made in place
 src/ui/png_decode.zig PNG to pixels where ImageIO isn't (Linux, Windows, portable)
-src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg_pixels); gif_decode.zig: a GIF's first frame
+src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg_pixels); gif_decode.zig: a GIF's first frame,
+                      gif_anim.zig: the others, one at a time; images_anim.zig: GIFs in view playing
 src/host_contract.zig compile-time App/Options parity (`zig build new-feature`)
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches,

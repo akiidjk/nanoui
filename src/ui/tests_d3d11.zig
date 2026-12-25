@@ -233,6 +233,39 @@ test "d3d11: a coloured quad keeps its channels" {
     try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, blue);
 }
 
+test "d3d11: an atlas a GIF wrote to is copied by its changed rows alone" {
+    const pair = @import("d3d11_device.zig").create() catch return error.SkipZigTest;
+    defer pair.device.release();
+    defer pair.context.release();
+    // `sync` and `read` alone, which need no shaders: Wine has none.
+    var r: d3d11.Renderer = undefined;
+    r.device = pair.device;
+    r.context = pair.context;
+    r.images = null;
+    r.images_srv = null;
+    r.images_size = 0;
+    r.images_generation = std.math.maxInt(u64);
+    defer if (r.images) |t| t.release();
+    defer if (r.images_srv) |t| t.release();
+    // What the rows hold: all of the first, then rows 1 and 2 of the second,
+    // then all of the third, which is more than one generation on.
+    const steps = [_]struct { value: u8, from: u64, generation: u64, want: [4]u8 }{
+        .{ .value = 10, .from = 0, .generation = 1, .want = .{ 10, 10, 10, 10 } },
+        .{ .value = 20, .from = 1, .generation = 2, .want = .{ 10, 20, 20, 10 } },
+        .{ .value = 30, .from = 3, .generation = 4, .want = .{ 30, 30, 30, 30 } },
+    };
+    for (steps) |s| {
+        const pixels: [4 * 4 * 4]u8 = @splat(s.value);
+        r.sync(.{ .pixels = &.{}, .size = 0 }, 0, .{ .pixels = &pixels, .size = 4, .fresh = .{ 1, 3 }, .fresh_from = s.from }, s.generation);
+        r.frame = .{ .texture = r.images };
+        r.frame_w = 4;
+        r.frame_h = 4;
+        const px = try r.read(testing.allocator);
+        defer px.deinit(testing.allocator);
+        for (s.want, 0..) |want, y| for (px.bytes[y * 16 ..][0..16]) |b| try testing.expectEqual(want, b);
+    }
+}
+
 test "d3d11: ClearType coverage blends each color channel" {
     const gpa = testing.allocator;
     var maybe = try renderer();

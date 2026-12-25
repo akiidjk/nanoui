@@ -70,9 +70,13 @@ const Limits = struct { mean: f64, worst: u8, off_in: usize };
 /// Draws the Tester's last frame with OpenGL and with the CPU renderer,
 /// and expects them within `limits`.
 fn compare(t: *ui.Tester, limits: Limits, es: bool) !void {
-    const gpa = testing.allocator;
     var r = if (es) try Renderer.initEs() else try Renderer.init();
     defer r.deinit();
+    try compareWith(&r, t, limits, es);
+}
+
+fn compareWith(r: *Renderer, t: *ui.Tester, limits: Limits, es: bool) !void {
+    const gpa = testing.allocator;
     r.sync(t.text.atlas.mask(), t.text.atlas.generation, t.text.images.pictures(), t.text.images.generation);
     r.draw(t.instances.items, t.size, t.scale, t.theme.background, 0, t.ctx.time);
     const ours = try r.read(gpa);
@@ -176,5 +180,36 @@ fn scenes(es: bool) !void {
         t.time = @floatCast(std.math.atan2(@as(f64, 3), 4) / std.math.pi);
         t.frame();
         try compare(&t, .{ .mean = 0.1, .worst = 24, .off_in = 500 }, es);
+    }
+    {
+        // A GIF's frames, by one renderer: each uploads its own rows alone, but
+        // the one after a frame that was never drawn.
+        const build = @import("gif_anim_test.zig").build;
+        const gif = try build(2, 3, 0, &.{
+            .{ .w = 2, .h = 3, .px = &.{ 0, 1, 2, 0, 1, 2 }, .delay = 100 },
+            .{ .w = 2, .h = 3, .px = &.{ 1, 1, 0, 0, 2, 2 }, .delay = 100 },
+            .{ .w = 2, .h = 3, .px = &.{ 2, 0, 1, 2, 0, 1 }, .delay = 100 },
+        });
+        defer gpa.free(gif);
+        const Scene = struct {
+            gif: []const u8,
+            fn view(s: *@This(), c: *ui.Context) void {
+                _ = ui.image(c, .{ .key = "gif", .bytes = s.gif, .radius = 0, .box = .{ .w = 2, .h = 3 } });
+            }
+        };
+        var s: Scene = .{ .gif = gif };
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&s, Scene.view), .{ .width = 8, .height = 8, .scale = 1 });
+        defer t.deinit();
+        var r = if (es) try Renderer.initEs() else try Renderer.init();
+        defer r.deinit();
+        for (0..7) |i| {
+            t.time = @floatFromInt(i);
+            t.frame();
+            if (i == 4) continue;
+            const partial = r.images_generation == t.text.images.fresh_from;
+            try testing.expectEqual(i > 0 and i != 5, partial);
+            try compareWith(&r, &t, .{ .mean = 0.05, .worst = 2, .off_in = 1000 }, es);
+        }
     }
 }

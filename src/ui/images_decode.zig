@@ -132,7 +132,13 @@ pub fn fit(gpa: std.mem.Allocator, bgra: []u8, w: u32, h: u32, limit: u32) !Scal
     if (longest <= limit) return .{ .w = w, .h = h, .bgra = bgra };
     const nw: u32 = @intCast(@max(1, @as(u64, w) * limit / longest));
     const nh: u32 = @intCast(@max(1, @as(u64, h) * limit / longest));
-    const out = try gpa.alloc(u8, nw * nh * 4);
+    const out = try gpa.alloc(u8, @as(usize, nw) * nh * 4);
+    scale(out, nw, nh, bgra, w, h);
+    return .{ .w = nw, .h = nh, .bgra = out };
+}
+
+/// `bgra` (`w` × `h`) at `nw` × `nh`, into `out`.
+pub fn scale(out: []u8, nw: usize, nh: usize, bgra: []const u8, w: usize, h: usize) void {
     for (0..nh) |y| {
         const sy0 = y * h / nh;
         const sy1 = @max(sy0 + 1, (y + 1) * h / nh);
@@ -148,7 +154,6 @@ pub fn fit(gpa: std.mem.Allocator, bgra: []u8, w: u32, h: u32, limit: u32) !Scal
             for (0..4) |k| out[(y * nw + x) * 4 + k] = @intCast(acc[k] / n);
         }
     }
-    return .{ .w = nw, .h = nh, .bgra = out };
 }
 
 test "a picture too big is averaged down to the longest side" {

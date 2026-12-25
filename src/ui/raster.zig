@@ -35,6 +35,10 @@ pub const Mask = struct {
 pub const Pictures = struct {
     pixels: []const u8 = &.{},
     size: u32 = 0,
+    /// The rows (first, past the last) that changed since generation
+    /// `fresh_from`: all that a copy of that one lacks.
+    fresh: [2]u32 = .{ 0, 0 },
+    fresh_from: u64 = 0,
     /// The frame's textures (`ui.texture`): their `bgra` is drawn, or
     /// their pixel buffer's planes made display sRGB (`texture_cpu.zig`).
     textures: []const gpu.Texture = &.{},
