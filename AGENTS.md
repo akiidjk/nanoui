@@ -109,7 +109,8 @@ src/ui/paint.zig      tree → GPU instances, clipping, culling, scrollbars
 src/ui/frame.zig      one frame, shared by windows and the Tester; frame stats
 src/ui/widgets.zig    boxes, text, icons, buttons, toggles, sliders, …
 src/ui/div.zig        GPUI-style elements: ui.div(c).row().gap(8)…
-src/ui/list.zig       virtualized list (GPUI's uniform_list)
+src/ui/list.zig       virtualized list (GPUI's uniform_list); virtual_list.zig: rows of any
+                      height, settled in place between layout and paint (frame.zig)
 src/ui/textfield.zig  the text field: selection, composition, clipboard
 src/ui/textinput.zig  NSTextInputClient: IME, key bindings → text ops
 src/ui/undo_offer.zig the Edit menu's Undo and Redo for a view's own steps (offerUndo);
