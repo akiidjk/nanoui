@@ -22,8 +22,14 @@ pub const Clipboard = struct {
     /// `out` is left null where there is none. False: out of memory, said
     /// with a flag since errors don't pass between an app and the macOS
     /// runtime library (docs/macos-runtime.md).
-    read_image: ?*const fn (ctx: ?*anyopaque, gpa: Allocator, out: *?[]u8) bool = null,
+    /// An image of more than `max` bytes counts as none.
+    read_image: ?*const fn (ctx: ?*anyopaque, gpa: Allocator, max: usize, out: *?[]u8) bool = null,
     read_files: ?*const fn (ctx: ?*anyopaque, gpa: Allocator, out: *?[][]u8) bool = null,
+    /// The most bytes an image may have, both as the clipboard holds it and
+    /// as the PNG `readImage` and `pasteImage` give; at most
+    /// `max_image_bytes`. An app that takes less says so here, in its view or
+    /// before: a larger one is then refused before it is converted.
+    image_limit: usize = max_image_bytes,
 
     pub const system: Clipboard = .{ .read_image = systemImage, .read_files = systemFiles };
 
@@ -35,7 +41,7 @@ pub const Clipboard = struct {
     pub fn readImage(clip: Clipboard, gpa: Allocator) Allocator.Error!?[]u8 {
         const read = clip.read_image orelse return null;
         var out: ?[]u8 = null;
-        return if (read(clip.ctx, gpa, &out)) out else error.OutOfMemory;
+        return if (read(clip.ctx, gpa, @min(clip.image_limit, max_image_bytes), &out)) out else error.OutOfMemory;
     }
 
     /// The absolute UTF-8 paths of the files on the clipboard now, or null
@@ -51,8 +57,8 @@ pub const Clipboard = struct {
         platform.clipboard.writeText(s);
     }
 
-    fn systemImage(_: ?*anyopaque, gpa: Allocator, out: *?[]u8) bool {
-        out.* = platform.clipboard.readImage(gpa) catch |err| return @as(anyerror, err) != error.OutOfMemory;
+    fn systemImage(_: ?*anyopaque, gpa: Allocator, max: usize, out: *?[]u8) bool {
+        out.* = platform.clipboard.readImageWithin(gpa, max) catch |err| return @as(anyerror, err) != error.OutOfMemory;
         return true;
     }
 

@@ -27,20 +27,27 @@ pub const clipboard = struct {
     /// page or an app) as PNG, or null when it holds none within
     /// `ui/clipboard.zig`'s limits. Caller frees it.
     pub fn readImage(gpa: std.mem.Allocator) !?[]u8 {
+        return readImageWithin(gpa, limits.max_image_bytes);
+    }
+
+    /// As `readImage`, and null for one of more than `max` bytes, as the
+    /// clipboard has it or as PNG.
+    pub fn readImageWithin(gpa: std.mem.Allocator, max: usize) !?[]u8 {
         const pool = objc.Pool.push();
         defer pool.pop();
         const pb = objc.msg(objc.Object, objc.class("NSPasteboard"), "generalPasteboard", .{});
         if (objc.msg(?objc.Object, pb, "dataForType:", .{objc.nsString("public.png")})) |png| {
-            if (try dupePng(gpa, png)) |bytes| return bytes;
+            if (try dupePng(gpa, png, max)) |bytes| return bytes;
         }
         const tiff = objc.msg(?objc.Object, pb, "dataForType:", .{objc.nsString("public.tiff")}) orelse return null;
+        if (objc.msg(objc.NSUInteger, tiff, "length", .{}) > max) return null;
         const rep = objc.msg(?objc.Object, objc.class("NSBitmapImageRep"), "imageRepWithData:", .{tiff}) orelse return null;
         const pixels = objc.msg(objc.NSInteger, rep, "pixelsWide", .{}) *| objc.msg(objc.NSInteger, rep, "pixelsHigh", .{});
         if (pixels > limits.max_image_pixels) return null;
         const props = objc.msg(objc.Object, objc.class("NSDictionary"), "dictionary", .{});
         // NSBitmapImageFileTypePNG
         const png = objc.msg(?objc.Object, rep, "representationUsingType:properties:", .{ @as(objc.NSUInteger, 4), props }) orelse return null;
-        return try dupePng(gpa, png);
+        return try dupePng(gpa, png, max);
     }
 
     /// The paths of the files on the clipboard (copied in Finder), or null
@@ -63,9 +70,9 @@ pub const clipboard = struct {
     }
 
     /// `data`, if it is a PNG of a size to accept.
-    fn dupePng(gpa: std.mem.Allocator, data: objc.Object) !?[]u8 {
+    fn dupePng(gpa: std.mem.Allocator, data: objc.Object, max: usize) !?[]u8 {
         const len = objc.msg(objc.NSUInteger, data, "length", .{});
-        if (len > limits.max_image_bytes) return null;
+        if (len > max) return null;
         // No bytes at all for empty data.
         const bytes = objc.msg(?[*]const u8, data, "bytes", .{}) orelse return null;
         if (!@import("ui/png_decode.zig").validHeader(bytes[0..len])) return null;

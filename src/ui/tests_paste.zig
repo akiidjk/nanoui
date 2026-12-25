@@ -179,3 +179,19 @@ test "running out of memory in a paste is an error, with nothing leaked" {
     t.paste();
     try testing.expect(s.failed and s.image == null);
 }
+
+test "a pasted image over the app's own limit is no image, and one within it is" {
+    var s: Composer = .{};
+    defer s.deinit();
+    var t: ui.Tester = undefined;
+    try start(&t, &s);
+    defer t.deinit();
+    t.clipboard_image = "png bytes";
+    t.ctx.clipboard.image_limit = 8;
+    t.paste();
+    try testing.expect(s.image == null and !s.failed);
+    try testing.expect(try t.ctx.clipboard.readImage(testing.allocator) == null);
+    t.ctx.clipboard.image_limit = 9;
+    t.paste();
+    try testing.expectEqualStrings("png bytes", s.image.?);
+}

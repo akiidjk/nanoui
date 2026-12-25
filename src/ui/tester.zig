@@ -164,10 +164,10 @@ pub const Tester = struct {
         t.clipboard.appendSlice(t.gpa, text_) catch {};
     }
 
-    fn clipImage(ctx: ?*anyopaque, gpa: std.mem.Allocator, out: *?[]u8) bool {
+    fn clipImage(ctx: ?*anyopaque, gpa: std.mem.Allocator, max: usize, out: *?[]u8) bool {
         const t: *Tester = @ptrCast(@alignCast(ctx));
         const png = t.clipboard_image orelse return true;
-        if (png.len <= clip.max_image_bytes) out.* = gpa.dupe(u8, png) catch return false;
+        if (png.len <= max) out.* = gpa.dupe(u8, png) catch return false;
         return true;
     }
 

@@ -51,6 +51,10 @@ pub const clipboard = struct {
         return null;
     }
 
+    pub fn readImageWithin(_: std.mem.Allocator, _: usize) !?[]u8 {
+        return null;
+    }
+
     pub fn readFiles(_: std.mem.Allocator) !?[][]u8 {
         return null;
     }

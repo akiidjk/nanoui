@@ -5,10 +5,11 @@ const native = @import("clipboard_gtk.zig");
 const Read = native.Read;
 const limits = @import("../ui/clipboard.zig");
 const PathList = limits.PathList;
+const wiping = @import("../ui/wiping.zig").wiping;
 const jpeg = @import("../ui/jpeg_decode.zig");
 const png = @import("../ui/png.zig");
 const png_decode = @import("../ui/png_decode.zig");
-const dibPixels = @import("../windows/clipboard_image.zig").dibPixels;
+const dibPixelsWithin = @import("../windows/clipboard_image.zig").dibPixelsWithin;
 const Pixels = @import("../ui/gpu.zig").Pixels;
 const Allocator = std.mem.Allocator;
 const Obj = *anyopaque;
@@ -143,14 +144,23 @@ fn stream(gpa: Allocator, api: native.Stream4, b: Obj, r: *Read, types: Types, m
 /// JPEG and BMP are converted; an owner with none of the three has no image.
 /// Caller frees it.
 pub fn readImage(gpa: Allocator) !?[]u8 {
+    return readImageWithin(gpa, limits.max_image_bytes);
+}
+
+/// As `readImage`, and null for one of more than `max` bytes, as the
+/// clipboard has it or as PNG.
+pub fn readImageWithin(caller: Allocator, max: usize) !?[]u8 {
+    // The copies made here are wiped; the caller frees what it gets.
+    const gpa = wiping(&caller);
     const b = board() orelse return null;
-    const data = try readBytes(gpa, b, &.{ "image/png", "image/jpeg", "image/bmp" }, limits.max_image_bytes) orelse return null;
-    return toPng(gpa, data);
+    const data = try readBytes(gpa, b, &.{ "image/png", "image/jpeg", "image/bmp" }, max) orelse return null;
+    return toPng(gpa, data, max);
 }
 
 /// Takes `data`. Its header says how large the image is before any of it is
-/// decoded: a few bytes can stand for gigabytes of pixels.
-fn toPng(gpa: Allocator, data: []u8) !?[]u8 {
+/// decoded: a few bytes can stand for gigabytes of pixels. `encode` doesn't
+/// compress, so the PNG is no smaller than those.
+fn toPng(gpa: Allocator, data: []u8, max: usize) !?[]u8 {
     if (png_decode.validHeader(data)) {
         errdefer gpa.free(data);
         const len = png_decode.validatedLength(gpa, data) catch |err| {
@@ -162,19 +172,17 @@ fn toPng(gpa: Allocator, data: []u8) !?[]u8 {
     }
     defer gpa.free(data);
     const pixels: Pixels = if (jpeg.size(data)) |size| decoded: {
-        if (@as(u64, size.width) * size.height > limits.max_image_bytes / 4) return null;
+        if (@as(u64, size.width) * size.height > max / 4) return null;
         const d = jpeg.decode(gpa, data) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
         break :decoded .{ .bytes = d.bgra, .width = d.width, .height = d.height };
     } else if (data.len > 14 and std.mem.startsWith(u8, data, "BM"))
         // After the file header, a BMP is what Windows has on its clipboard.
-        try dibPixels(gpa, data[14..]) orelse return null
+        try dibPixelsWithin(gpa, data[14..], max) orelse return null
     else
         return null;
     defer pixels.deinit(gpa);
-    // `encode` doesn't compress.
-    if (pixels.bytes.len > limits.max_image_bytes) return null;
     const encoded = try png.encode(gpa, pixels);
-    if (encoded.len <= limits.max_image_bytes) return encoded;
+    if (encoded.len <= max) return encoded;
     gpa.free(encoded);
     return null;
 }
@@ -318,28 +326,50 @@ test "Linux clipboard judges an image by its header, before decoding it" {
     std.mem.writeInt(u32, huge[16..20], 30000, .big);
     std.mem.writeInt(u32, huge[20..24], 30000, .big);
     std.mem.writeInt(u32, huge[29..33], std.hash.Crc32.hash(huge[12..29]), .big);
-    try std.testing.expect(try toPng(gpa, huge) == null);
+    try std.testing.expect(try toPng(gpa, huge, limits.max_image_bytes) == null);
     const frame = "\xff\xd8\xff\xc0\x00\x11\x08\x75\x30\x75\x30\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01";
     try std.testing.expectEqual(30000, jpeg.size(frame).?.width);
-    try std.testing.expect(try toPng(gpa, try gpa.dupe(u8, frame)) == null);
-    try std.testing.expect(try toPng(gpa, try gpa.dupe(u8, "II*\x00 a TIFF")) == null);
+    try std.testing.expect(try toPng(gpa, try gpa.dupe(u8, frame), limits.max_image_bytes) == null);
+    try std.testing.expect(try toPng(gpa, try gpa.dupe(u8, "II*\x00 a TIFF"), limits.max_image_bytes) == null);
     // A PNG stays as it is, less what follows its end.
     const padded = try std.mem.concat(gpa, u8, &.{ small, "extra" });
-    try std.testing.expectEqualStrings(small, (try toPng(gpa, padded)).?);
+    try std.testing.expectEqualStrings(small, (try toPng(gpa, padded, limits.max_image_bytes)).?);
 }
 
 test "Linux clipboard converts a bitmap, and frees it when memory runs out" {
     const Check = struct {
         fn run(gpa: Allocator) !void {
             const bmp = @import("tests_clipboard.zig").bmp;
-            const image = (try toPng(gpa, try gpa.dupe(u8, &bmp))).?;
+            const image = (try toPng(gpa, try gpa.dupe(u8, &bmp), limits.max_image_bytes)).?;
             defer gpa.free(image);
             const px = try png.decode(gpa, image);
             defer px.deinit(gpa);
             try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3, 255 }, px.bgra);
-            const same = (try toPng(gpa, try gpa.dupe(u8, image))).?;
+            const same = (try toPng(gpa, try gpa.dupe(u8, image), limits.max_image_bytes)).?;
             gpa.free(same);
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
+}
+
+test "Linux clipboard refuses an image over the app's limit before converting it, and wipes it" {
+    const Watch = @import("../ui/wiping.zig").Watch;
+    const frame = "\xff\xd8\xff\xc0\x00\x11\x08\x00\x40\x00\x40\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01";
+    const bmp = &@import("tests_clipboard.zig").bmp;
+    for ([_]struct { []const u8, usize }{ .{ frame, 64 * 64 * 4 - 1 }, .{ bmp, 3 } }) |case| {
+        var watch: Watch = .{};
+        const child = watch.allocator();
+        const gpa = wiping(&child);
+        try std.testing.expect(try toPng(gpa, try gpa.dupe(u8, case[0]), case[1]) == null);
+        // The source alone: nothing was decoded.
+        try std.testing.expectEqual(1, watch.freed);
+        try std.testing.expectEqual(0, watch.unwiped);
+    }
+    // Within it, the copies made on the way are wiped too.
+    var watch: Watch = .{};
+    const child = watch.allocator();
+    const gpa = wiping(&child);
+    const image = (try toPng(gpa, try gpa.dupe(u8, bmp), 1024)).?;
+    try watch.expectWiped();
+    gpa.free(image);
 }

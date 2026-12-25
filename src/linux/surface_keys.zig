@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const clip = @import("../ui/clipboard.zig");
+const wiping = @import("../ui/wiping.zig").wiping;
 const normalizePaste = clip.normalizePaste;
 const ime = @import("ime.zig");
 const gtk = @import("gtk.zig");
@@ -127,7 +128,10 @@ fn paste(s: *Surface, target: ?u64) bool {
         s.ctx.clipboard = held.clipboard();
         s.ctx.input.paste_no_text = true;
         s.frame();
-        if (live) s.ctx.clipboard = held.system;
+        if (live) {
+            held.system.image_limit = s.ctx.clipboard.image_limit;
+            s.ctx.clipboard = held.system;
+        }
         return true;
     }
     if (s.ctx.focus != target orelse return false) return true;
@@ -149,11 +153,11 @@ const Held = struct {
 
     fn deinit(h: *Held, gpa: Allocator) void {
         if (h.files catch null) |files| @import("dialog.zig").freePaths(gpa, files);
-        if (h.image catch null) |image| gpa.free(image);
+        if (h.image catch null) |image| wiping(&gpa).free(image);
     }
 
     fn clipboard(h: *Held) clip.Clipboard {
-        return .{ .ctx = h, .write = write, .read_image = readImage, .read_files = readFiles };
+        return .{ .ctx = h, .write = write, .read_image = readImage, .read_files = readFiles, .image_limit = h.system.image_limit };
     }
 
     fn from(ctx: ?*anyopaque) *Held {
@@ -165,9 +169,10 @@ const Held = struct {
         system.write(system.ctx, text);
     }
 
-    fn readImage(ctx: ?*anyopaque, gpa: Allocator, out: *?[]u8) bool {
+    fn readImage(ctx: ?*anyopaque, gpa: Allocator, max: usize, out: *?[]u8) bool {
         const image = from(ctx).image catch return false;
-        out.* = gpa.dupe(u8, image orelse return true) catch return false;
+        const png = image orelse return true;
+        if (png.len <= max) out.* = gpa.dupe(u8, png) catch return false;
         return true;
     }
 
@@ -207,4 +212,28 @@ test "Linux keyOf maps Insert and keypad Insert/Delete keysyms" {
     try std.testing.expectEqual(@as(?ctx_mod.Key, .delete), keyOf(0xff9f));
     try std.testing.expectEqual(@as(?ctx_mod.Key, null), keyOf(0xffb6));
     try std.testing.expectEqual(@as(?ctx_mod.Key, null), keyOf(0xffb7));
+}
+
+test "a paste's image is held within the app's limit, and wiped" {
+    const Source = struct {
+        fn image(_: ?*anyopaque, gpa: Allocator, max: usize, out: *?[]u8) bool {
+            if (max >= 9) out.* = gpa.dupe(u8, "png bytes") catch return false;
+            return true;
+        }
+    };
+    var watch: @import("../ui/wiping.zig").Watch = .{};
+    const gpa = watch.allocator();
+    var held: Held = .read(gpa, .{ .read_image = Source.image, .image_limit = 9 });
+    var given = held.clipboard();
+    const png = (try given.readImage(std.testing.allocator)).?;
+    defer std.testing.allocator.free(png);
+    try std.testing.expectEqualStrings("png bytes", png);
+    // The view may lower it in the paste's own frame.
+    given.image_limit = 8;
+    try std.testing.expect(try given.readImage(gpa) == null);
+    held.deinit(gpa);
+    try watch.expectWiped();
+    held = .read(gpa, .{ .read_image = Source.image, .image_limit = 8 });
+    defer held.deinit(gpa);
+    try std.testing.expect(try held.image == null);
 }

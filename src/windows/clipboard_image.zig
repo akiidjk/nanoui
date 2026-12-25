@@ -60,6 +60,12 @@ const Masks = struct {
 };
 
 pub fn dibPixels(gpa: Allocator, data: []const u8) !?Pixels {
+    return dibPixelsWithin(gpa, data, max_pixels * 4);
+}
+
+/// Null, before anything is converted, for one of more than `max` bytes
+/// as BGRA.
+pub fn dibPixelsWithin(gpa: Allocator, data: []const u8, max: usize) !?Pixels {
     if (data.len < 40) return null;
     const header: usize = word(data, 0);
     switch (header) {
@@ -72,7 +78,7 @@ pub fn dibPixels(gpa: Allocator, data: []const u8) !?Pixels {
     if (w <= 0 or h == 0) return null;
     const width: usize = @intCast(w);
     const height: usize = @abs(h);
-    if (width > max_pixels / height) return null;
+    if (width > @min(max_pixels, max / 4) / height) return null;
     if (std.mem.readInt(u16, data[12..14], .little) != 1) return null;
     const depth = std.mem.readInt(u16, data[14..16], .little);
     if (depth != 24 and depth != 32) return null;

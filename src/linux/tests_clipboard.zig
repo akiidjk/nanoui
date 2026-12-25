@@ -121,6 +121,11 @@ test "Linux clipboard PNG preserves size, color and alpha" {
     try testing.expectEqual(2, image.width);
     try testing.expectEqual(1, image.height);
     try testing.expectEqualSlices(u8, &pixels, image.bgra);
+    var watch: @import("../ui/wiping.zig").Watch = .{};
+    try testing.expect(try clipboard.readImageWithin(watch.allocator(), original.len - 1) == null);
+    const within = (try clipboard.readImageWithin(watch.allocator(), original.len)).?;
+    try testing.expectEqual(0, watch.unwiped);
+    watch.allocator().free(within);
 }
 
 /// A blue, green, red pixel of 1, 2, 3.
@@ -212,6 +217,14 @@ test "Linux clipboard Ctrl+V with only an image reaches the view, in a field or 
         testing.allocator.free(editor.image orelse return error.NoImage);
         editor.image = null;
         try testing.expectEqualStrings("", editor.buf.text());
+    }
+    // Over the app's limit; what it set outlives the paste.
+    editor.image_limit = png.len - 1;
+    for (0..2) |_| {
+        try testing.expect(keys.keyPress(s, 'v', gtk.control_mask, null));
+        try testing.expect(editor.image == null);
+        try testing.expectEqual(png.len - 1, s.ctx.clipboard.image_limit);
+        editor.image_limit = null;
     }
 }
 

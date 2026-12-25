@@ -34,13 +34,22 @@ pub const clipboard = struct {
     /// The image on the clipboard as PNG, or null when it holds none.
     /// Caller frees it.
     pub fn readImage(gpa: std.mem.Allocator) !?[]u8 {
+        return readImageWithin(gpa, @import("../ui/clipboard.zig").max_image_bytes);
+    }
+
+    /// As `readImage`, and null for one whose PNG has more than `max` bytes.
+    pub fn readImageWithin(gpa: std.mem.Allocator, max: usize) !?[]u8 {
         const pool = objc.Pool.push();
         defer pool.pop();
         const pb = board();
-        if (objc.msg(?objc.Object, pb, "dataForPasteboardType:", .{objc.nsString("public.png")})) |png| return try dupeData(gpa, png);
+        if (objc.msg(?objc.Object, pb, "dataForPasteboardType:", .{objc.nsString("public.png")})) |png| return try dupeWithin(gpa, png, max);
         const image = objc.msg(?objc.Object, pb, "image", .{}) orelse return null;
         const png = UIImagePNGRepresentation(image) orelse return null;
-        return try dupeData(gpa, png);
+        return try dupeWithin(gpa, png, max);
+    }
+
+    fn dupeWithin(gpa: std.mem.Allocator, data: objc.Object, max: usize) !?[]u8 {
+        return if (objc.msg(objc.NSUInteger, data, "length", .{}) > max) null else try dupeData(gpa, data);
     }
 
     /// The files on the clipboard (file URLs), or null when it holds none.

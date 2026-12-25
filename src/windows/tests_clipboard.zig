@@ -134,6 +134,12 @@ test "Windows clipboard prefers original PNG then falls back to a DIB" {
     const decoded = try png.decode(gpa, converted);
     defer decoded.deinit(gpa);
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 255 }, decoded.bgra);
+    // The app's limit is for the bitmap, and for the PNG it becomes.
+    for ([_]usize{ 43, 44 }) |max| try testing.expect(try clipboard.readImageWithin(gpa, max) == null);
+    var watch: @import("../ui/wiping.zig").Watch = .{};
+    const within = (try clipboard.readImageWithin(watch.allocator(), converted.len)) orelse return error.NoImage;
+    try testing.expectEqual(0, watch.unwiped);
+    watch.allocator().free(within);
 }
 
 test "Windows clipboard rejects a large invalid PNG before allocating a copy" {

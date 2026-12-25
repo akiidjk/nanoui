@@ -65,6 +65,9 @@ pub const clipboard = switch (os) {
         pub fn readImage(_: std.mem.Allocator) !?[]u8 {
             return null;
         }
+        pub fn readImageWithin(_: std.mem.Allocator, _: usize) !?[]u8 {
+            return null;
+        }
         pub fn readFiles(_: std.mem.Allocator) !?[][]u8 {
             return null;
         }
