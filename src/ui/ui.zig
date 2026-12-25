@@ -513,6 +513,7 @@ test {
     _ = @import("images_room.zig");
     _ = @import("tests_images.zig");
     _ = @import("tests_images_scroll.zig");
+    _ = @import("wiping.zig");
     _ = @import("tests_images_room.zig");
     _ = @import("tests_image_decode.zig");
     if (!@import("text.zig").portable) _ = @import("tests_image_orientation.zig");
