@@ -137,7 +137,7 @@ the state.
   shrink, absolute placement, and maximum sizes.
 - **Elements:** GPUI-style method chains, such as
   `ui.div(c).row().gap(8).bg(...)`.
-- **Lists:** a virtualized list (`ui.list`) that builds only the rows in view.
+- **Lists:** virtualized lists that build only the rows in view: `ui.list`, and `ui.virtualList` for rows of any height.
 - **Text:** wrapping, monospace, weights, rich spans and selectable text.
   Long lines can ellipsize or fade (`.truncate`). Bundled fonts can be
   registered by family (`ui.registerFont`). Views can set fallback families

@@ -280,6 +280,11 @@ pub const tooltipWith = @import("tooltip.zig").tooltipWith;
 pub const list = @import("list.zig").list;
 pub const ListOptions = @import("list.zig").Options;
 pub const ListRows = @import("list.zig").Rows;
+/// Rows of any height, measured as they come into view: a chat's timeline.
+pub const virtualList = @import("virtual_list.zig").virtualList;
+pub const VirtualList = @import("virtual_list.zig").VirtualList;
+pub const VirtualListOptions = @import("virtual_list.zig").Options;
+pub const VirtualListRows = @import("virtual_list.zig").Rows;
 pub const Tester = @import("tester.zig").Tester;
 pub const TesterOptions = @import("tester.zig").Options;
 pub const TesterShared = @import("tester.zig").Shared;
@@ -427,6 +432,7 @@ test {
     _ = @import("tests_dock.zig");
     _ = @import("tests_dock_hooks.zig");
     _ = @import("tests_scroll_api.zig");
+    _ = @import("tests_virtual_list.zig");
     _ = @import("markdown.zig");
     _ = @import("tests_tester_verbs.zig");
     _ = @import("wake_trace.zig");
