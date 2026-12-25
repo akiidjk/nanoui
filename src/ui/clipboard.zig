@@ -28,7 +28,10 @@ pub const Clipboard = struct {
     pub const system: Clipboard = .{ .read_image = systemImage, .read_files = systemFiles };
 
     /// The image on the clipboard now, as PNG, or null when it holds none
-    /// that can be used. The caller owns the bytes: `gpa.free`.
+    /// that can be used. The caller owns the bytes: `gpa.free`. On Linux
+    /// this and `readFiles` run GTK's loop until the owner answers (GTK 4:
+    /// a second at most), and input arriving meanwhile is lost if a view is
+    /// being built: there, prefer `Context.pasteImage`, which has it read.
     pub fn readImage(clip: Clipboard, gpa: Allocator) Allocator.Error!?[]u8 {
         const read = clip.read_image orelse return null;
         var out: ?[]u8 = null;

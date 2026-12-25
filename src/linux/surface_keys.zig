@@ -1,7 +1,9 @@
 //! Keyboard and input-method handling for a Linux surface (extracted from
 //! `surface.zig` to keep both files small and focused).
 const std = @import("std");
-const normalizePaste = @import("../ui/clipboard.zig").normalizePaste;
+const Allocator = std.mem.Allocator;
+const clip = @import("../ui/clipboard.zig");
+const normalizePaste = clip.normalizePaste;
 const ime = @import("ime.zig");
 const gtk = @import("gtk.zig");
 const ui = @import("../ui/ui.zig");
@@ -119,14 +121,65 @@ fn paste(s: *Surface, target: ?u64) bool {
     if (!live or !std.meta.eql(fieldId(s), target)) return true;
     const text: []u8 = pasted orelse &.{};
     if (text.len == 0) {
+        var held: Held = .read(gpa, s.ctx.clipboard);
+        defer held.deinit(gpa);
+        if (!live or !std.meta.eql(fieldId(s), target)) return true;
+        s.ctx.clipboard = held.clipboard();
         s.ctx.input.paste_no_text = true;
         s.frame();
+        if (live) s.ctx.clipboard = held.system;
         return true;
     }
     if (s.ctx.focus != target orelse return false) return true;
     s.ctx.paste_op = true;
     return sendEdit(s, .{ .insert = normalizePaste(text, s.ctx.focused_multiline) });
 }
+
+/// The clipboard's image and files, read before the view is built: GTK runs
+/// other events while it waits for their owner, and input that arrives in
+/// the middle of a build is lost. The view gets copies.
+const Held = struct {
+    system: clip.Clipboard,
+    files: Allocator.Error!?[][]u8,
+    image: Allocator.Error!?[]u8,
+
+    fn read(gpa: Allocator, system: clip.Clipboard) Held {
+        return .{ .system = system, .files = system.readFiles(gpa), .image = system.readImage(gpa) };
+    }
+
+    fn deinit(h: *Held, gpa: Allocator) void {
+        if (h.files catch null) |files| @import("dialog.zig").freePaths(gpa, files);
+        if (h.image catch null) |image| gpa.free(image);
+    }
+
+    fn clipboard(h: *Held) clip.Clipboard {
+        return .{ .ctx = h, .write = write, .read_image = readImage, .read_files = readFiles };
+    }
+
+    fn from(ctx: ?*anyopaque) *Held {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+
+    fn write(ctx: ?*anyopaque, text: []const u8) void {
+        const system = from(ctx).system;
+        system.write(system.ctx, text);
+    }
+
+    fn readImage(ctx: ?*anyopaque, gpa: Allocator, out: *?[]u8) bool {
+        const image = from(ctx).image catch return false;
+        out.* = gpa.dupe(u8, image orelse return true) catch return false;
+        return true;
+    }
+
+    fn readFiles(ctx: ?*anyopaque, gpa: Allocator, out: *?[][]u8) bool {
+        const files = from(ctx).files catch return false;
+        var copy: clip.PathList = .{ .gpa = gpa };
+        defer copy.deinit();
+        for (files orelse return true) |path| copy.add(path) catch return false;
+        out.* = copy.take() catch return false;
+        return true;
+    }
+};
 
 /// Ctrl+C, X and A in a text field: copy, cut, select all.
 fn editShortcut(s: *Surface, key: u21) bool {

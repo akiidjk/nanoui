@@ -312,6 +312,14 @@ pub const KeyState = struct {
     vim_op_count: u16 = 0,
     vim_prefix: u8 = 0,
     vim_find: [2]u8 = .{ 0, 0 },
+
+    pub fn forgetKills(k: *KeyState) void {
+        std.crypto.secureZero(u8, std.mem.asBytes(&k.ring));
+        k.ring_len = @splat(0);
+        k.ring_count = 0;
+        k.last_kill = false;
+        k.yanked = null;
+    }
 };
 
 /// The pointer button of a press: clicks, presses and double clicks are

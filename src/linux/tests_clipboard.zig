@@ -123,6 +123,23 @@ test "Linux clipboard PNG preserves size, color and alpha" {
     try testing.expectEqualSlices(u8, &pixels, image.bgra);
 }
 
+/// A blue, green, red pixel of 1, 2, 3.
+pub const bmp = "BM".* ++ @as([12]u8, @splat(0)) ++ .{ 40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0 } ++ @as([24]u8, @splat(0)) ++ .{ 1, 2, 3, 0 };
+
+test "Linux clipboard converts an owner's only format, or has no image" {
+    try isolated();
+    const gpa = testing.allocator;
+    var offer: Offer = .{ .name = "image/bmp", .bytes = &bmp };
+    try offer.set();
+    defer Offer.clear();
+    const bytes = (try clipboard.readImage(gpa)) orelse return error.NoImage;
+    defer gpa.free(bytes);
+    try testing.expect(std.mem.startsWith(u8, bytes, "\x89PNG"));
+    var other: Offer = .{ .name = "image/tiff", .bytes = "II*\x00" };
+    try other.set();
+    try testing.expect(try clipboard.readImage(gpa) == null);
+}
+
 test "Linux clipboard file list crosses stream reads and skips remote files" {
     try isolated();
     const gpa = testing.allocator;
@@ -196,6 +213,48 @@ test "Linux clipboard Ctrl+V with only an image reaches the view, in a field or 
         editor.image = null;
         try testing.expectEqualStrings("", editor.buf.text());
     }
+}
+
+test "Linux clipboard is read before the view is built for a paste without text" {
+    try isolated();
+    const Surface = @import("surface.zig").Surface;
+    const Watch = struct {
+        surface: *Surface,
+        runs: usize = 0,
+        in_frame: bool = false,
+
+        fn run(data: ?Obj) callconv(.c) c_int {
+            const w: *@This() = @ptrCast(@alignCast(data.?));
+            w.runs += 1;
+            if (w.surface.in_frame) w.in_frame = true;
+            return 1;
+        }
+    };
+    const app = try @import("tests_window.zig").makeApp(testing.allocator);
+    defer app.destroy();
+    var editor: Editor = .{ .claim = false };
+    defer editor.buf.deinit();
+    const win = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&editor, Editor.view) } });
+    const s = win.surface.?;
+    s.size = .{ .w = 300, .h = 150 };
+    editor.buf.focus();
+    s.frame();
+    var pixels = [_]u8{ 255, 0, 0, 255 };
+    const png = try @import("../ui/png.zig").encode(testing.allocator, .{ .bytes = &pixels, .width = 1, .height = 1 });
+    defer testing.allocator.free(png);
+    var offer: Offer = .{ .name = "image/png", .bytes = png };
+    try offer.set();
+    defer Offer.clear();
+    var watch: Watch = .{ .surface = s };
+    const source = gtk.api.g_timeout_add(0, Watch.run, &watch);
+    defer _ = gtk.api.g_source_remove(source);
+    try testing.expect(@import("surface_keys.zig").keyPress(s, 'v', gtk.control_mask, null));
+    testing.allocator.free(editor.image orelse return error.NoImage);
+    if (gtk.v4) try testing.expect(watch.runs > 0);
+    // Input that GTK delivers in the middle of a build is lost.
+    try testing.expect(!watch.in_frame);
+    // The system's clipboard is the view's again.
+    try testing.expect(s.ctx.clipboard.ctx == null);
 }
 
 pub const clearNativeFiles = Offer.clear;

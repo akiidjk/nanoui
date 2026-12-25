@@ -29,6 +29,9 @@ pub const TextBuffer = struct {
     last_id: u64 = 0,
     /// Asked to take the keyboard (`focus`): its field does, next frame.
     want_focus: bool = false,
+    /// It is or was a password field's: its text goes into no undo history
+    /// and no kill ring, even while a "Show" button reveals it.
+    secret: bool = false,
     const gpa = std.heap.c_allocator;
 
     pub fn deinit(b: *TextBuffer) void {
@@ -340,8 +343,8 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     }
     var result: Result = .{ .focused = it.focused };
     const requested = buffer.want_caret != null or buffer.want_selection != null;
+    if (opts.password) buffer.secret = true;
     const e = textedit.editState(c, it.id, buffer) orelse return result;
-    if (opts.password and !e.undo.secret) e.undo.forget(c.gpa);
     // A field that became a password drops an input method's draft: it is not
     // the password's text. (Password fields take no new drafts: `apply`.)
     if (opts.password) if (e.marked) |m| {

@@ -25,8 +25,10 @@ const Snap = struct {
     }
 
     fn deinit(s: *Snap, gpa: std.mem.Allocator) void {
+        // `free` would overwrite the wiped bytes in a safe build and hide
+        // from the test below that a fast build needs the wipe.
         std.crypto.secureZero(u8, s.bytes);
-        gpa.free(s.bytes);
+        if (s.bytes.len > 0) gpa.rawFree(s.bytes, .of(u8), @returnAddress());
         s.* = .{};
     }
 };
@@ -42,7 +44,7 @@ pub const History = struct {
     group: bool = false,
     /// Undo or redo ran in this event: nothing to record after it.
     restored: bool = false,
-    /// The field is or was a password field (`forget`): nothing is recorded.
+    /// The text is a password's (`TextBuffer.secret`): nothing is recorded.
     secret: bool = false,
 
     fn slot(h: *History, i: usize) *Snap {
@@ -54,8 +56,7 @@ pub const History = struct {
         h.* = .{ .secret = h.secret };
     }
 
-    /// Wipes what is recorded, and records nothing from here on: a password
-    /// field's text is in no snapshot, even while a "Show" button reveals it.
+    /// Wipes what is recorded, and records nothing while `secret`.
     pub fn forget(h: *History, gpa: std.mem.Allocator) void {
         h.secret = true;
         h.deinit(gpa);
@@ -185,4 +186,19 @@ test "long UTF-8 edits retain complete states for undo and redo" {
     const after = h.redo() orelse return error.MissingRedo;
     try std.testing.expectEqualStrings(&edited, after.text());
     try std.testing.expectEqual(edited.len, after.caret);
+}
+
+test "a forgotten history leaves no copy of its text in the memory it freed" {
+    var memory: [4096]u8 = @splat(0);
+    var fixed: std.heap.FixedBufferAllocator = .init(&memory);
+    const gpa = fixed.allocator();
+    var h: History = .{};
+    const secret = "correct horse battery";
+    h.begin(gpa, "", 0);
+    for (1..secret.len + 1) |n| h.commit(gpa, secret[0..n], n, true, true);
+    h.commit(gpa, secret ++ "!", 0, true, false);
+    try std.testing.expect(std.mem.find(u8, &memory, secret) != null);
+    h.forget(gpa);
+    // Any four bytes of it: shorter snapshots were freed along the way.
+    for (0..secret.len - 3) |i| try std.testing.expect(std.mem.find(u8, &memory, secret[i..][0..4]) == null);
 }
