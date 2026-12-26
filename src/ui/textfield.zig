@@ -102,19 +102,30 @@ const options = @import("textfield_options.zig");
 pub const Options = options.Options;
 pub const Result = options.Result;
 
-/// `t` through `filter`, into `out` (truncated to it).
-pub fn filtered(filter: *const fn (u21) ?u21, t: []const u8, out: []u8) []const u8 {
-    var n: usize = 0;
-    var it = (std.unicode.Utf8View.init(t) catch return "").iterator();
-    while (it.nextCodepoint()) |cp| {
-        const kept = filter(cp) orelse continue;
-        var enc: [4]u8 = undefined;
-        const len = std.unicode.utf8Encode(kept, &enc) catch continue;
-        if (n + len > out.len) break;
-        @memcpy(out[n .. n + len], enc[0..len]);
-        n += len;
-    }
-    return out[0..n];
+/// A rejected insertion leaves the selection alone, except when committing
+/// a composition, whose draft must come out even if nothing was accepted.
+pub fn replaceInput(
+    buffer: *TextBuffer,
+    e: *EditState,
+    range: [2]usize,
+    text: []const u8,
+    filter: ?*const fn (u21) ?u21,
+    rejected: enum { keep, remove_draft },
+    result: *Result,
+) void {
+    var mapped: textedit.Filtered = .{};
+    defer mapped.deinit();
+    const t = if (filter) |f| mapped.map(f, text, null) catch |err| switch (err) {
+        error.InvalidUtf8 => "",
+        error.OutOfMemory => return,
+    } else text;
+    if (t.len == 0 and text.len > 0 and rejected == .keep) return;
+    const n = buffer.replace(range[0], range[1], t);
+    if (t.len > 0 and n == 0) return;
+    e.caret = range[0] + n;
+    e.anchor = e.caret;
+    e.marked = null;
+    result.changed = true;
 }
 
 /// Applies one text input operation to the buffer and its editing state.
@@ -134,22 +145,8 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
     }
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
-    // A line's start and end: the text's, or in a multiline field the
-    // caret's line's (between newlines).
-    const line_start = if (opts.multiline) keymap.lineStart(s, e.caret) else 0;
-    const line_end = if (opts.multiline) keymap.lineEnd(s, e.caret) else s.len;
     switch (op) {
-        .insert => |t_in| {
-            var fbuf: [1024]u8 = undefined;
-            const t = if (opts.filter) |f| filtered(f, t_in, &fbuf) else t_in;
-            if (t.len == 0 and t_in.len > 0 and e.marked == null) return;
-            const range = e.marked orelse .{ lo, hi };
-            const n = buffer.replace(range[0], range[1], t);
-            e.caret = range[0] + n;
-            e.anchor = e.caret;
-            e.marked = null;
-            result.changed = true;
-        },
+        .insert => |t| replaceInput(buffer, e, e.marked orelse .{ lo, hi }, t, opts.filter, if (e.marked != null) .remove_draft else .keep, result),
         .set_marked => |m| {
             if (password) return;
             const range = e.marked orelse .{ lo, hi };
@@ -160,7 +157,7 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
             e.anchor = range[0] + utf8.floorBoundary(marked, m.sel_start);
             result.changed = true;
         },
-        .unmark => e.marked = null,
+        .unmark => textedit.unmark(buffer, e, opts, result),
         .select => |r| {
             e.anchor = utf8.floorBoundary(s, r.anchor);
             e.caret = utf8.floorBoundary(s, r.caret);
@@ -196,7 +193,10 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                         collapse(e, lo);
                     } else if (e.caret > 0) {
                         const from = switch (cmd) {
-                            .delete_to_line_start => if (line_start == e.caret) e.caret - 1 else line_start,
+                            .delete_to_line_start => blk: {
+                                const start = if (opts.multiline) keymap.lineStart(s, e.caret) else 0;
+                                break :blk if (start == e.caret) e.caret - 1 else start;
+                            },
                             else => backspaceStart(s, e.caret),
                         };
                         buffer.remove(from, e.caret);
@@ -222,7 +222,7 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                         buffer.remove(lo, hi);
                         collapse(e, lo);
                     } else if (e.caret < s.len) {
-                        const end = if (cmd == .delete_to_paragraph_end) keymap.lineEnd(s, e.caret) else line_end;
+                        const end = if (opts.multiline or cmd == .delete_to_paragraph_end) keymap.lineEnd(s, e.caret) else s.len;
                         const to = if (end == e.caret) e.caret + 1 else end;
                         buffer.remove(e.caret, to);
                     } else return;
@@ -243,8 +243,15 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                 .move_right => collapse(e, if (hi > lo) hi else nextBoundary(s, e.caret)),
                 .move_word_left => collapse(e, prevWord(s, e.caret)),
                 .move_word_right => collapse(e, nextWord(s, e.caret)),
-                .move_line_start => collapse(e, line_start),
-                .move_line_end => collapse(e, line_end),
+                // Only line commands need to search the paragraph for a newline.
+                .move_line_start, .select_line_start => {
+                    e.caret = if (opts.multiline) keymap.lineStart(s, e.caret) else 0;
+                    if (cmd == .move_line_start) e.anchor = e.caret;
+                },
+                .move_line_end, .select_line_end => {
+                    e.caret = if (opts.multiline) keymap.lineEnd(s, e.caret) else s.len;
+                    if (cmd == .move_line_end) e.anchor = e.caret;
+                },
                 // A multiline field moves between lines itself (textField).
                 .move_up => collapse(e, 0),
                 .move_down => collapse(e, s.len),
@@ -254,8 +261,6 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                 .select_right => e.caret = nextBoundary(s, e.caret),
                 .select_word_left => e.caret = prevWord(s, e.caret),
                 .select_word_right => e.caret = nextWord(s, e.caret),
-                .select_line_start => e.caret = line_start,
-                .select_line_end => e.caret = line_end,
                 .move_paragraph_start => collapse(e, keymap.lineStart(s, lo)),
                 .move_paragraph_end => collapse(e, keymap.lineEnd(s, hi)),
                 .move_paragraph_backward => collapse(e, if (hi > lo) keymap.lineStart(s, lo) else textedit.paragraphBackward(s, e.caret)),
