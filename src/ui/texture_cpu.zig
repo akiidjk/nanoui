@@ -40,7 +40,7 @@ pub fn resolve(gpa: std.mem.Allocator, t: gpu.Texture) ?Held {
     }
     if (t.bgra.len == 0 or t.width == 0 or t.height == 0) return null;
     const stride = if (t.stride > 0) t.stride else @as(usize, t.width) * 4;
-    if (t.bgra.len < stride * t.height) return null;
+    if (stride < @as(usize, t.width) * 4 or t.bgra.len / stride < t.height) return null;
     const bytes: Bgra = .{ .pixels = t.bgra, .width = t.width, .height = t.height, .stride = stride };
     if (!t.needsPost()) return .{ .bgra = bytes };
     var plane: Source = .{ .bytes = t.bgra.ptr, .width = t.width, .height = t.height, .stride = stride, .kind = .bgra8 };

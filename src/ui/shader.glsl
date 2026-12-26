@@ -384,7 +384,8 @@ vec4 shade() {
     } else {
         coverage = 1.0 - smoothstep(-aa, aa, d);
     }
-    if (kind == 3.0) {
+    // An app's texture (8) is bound in place of the atlas.
+    if (kind == 3.0 || kind == 8.0) {
         // Premultiplied already: scaled by the corners' coverage and opacity.
         vec4 px = texture(images, v_uv);
 #ifdef GL_ES
@@ -392,7 +393,8 @@ vec4 shade() {
         px = px.bgra;
 #endif
         // Tinted: the picture's shape in one color (a mark following the theme).
-        if (i_border_color.a > 0.0) {
+        // A texture's border color is its linear map instead.
+        if (kind == 3.0 && i_border_color.a > 0.0) {
             float a = px.a * i_border_color.a * coverage * i_color.a;
             return vec4(i_border_color.rgb * a, a);
         }

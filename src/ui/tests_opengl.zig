@@ -78,6 +78,7 @@ fn compare(t: *ui.Tester, limits: Limits, es: bool) !void {
 fn compareWith(r: *Renderer, t: *ui.Tester, limits: Limits, es: bool) !void {
     const gpa = testing.allocator;
     r.sync(t.text.atlas.mask(), t.text.atlas.generation, t.text.images.pictures(), t.text.images.generation);
+    r.syncTextures(t.ctx.textures.items);
     r.draw(t.instances.items, t.size, t.scale, t.theme.background, 0, t.ctx.time);
     const ours = try r.read(gpa);
     defer ours.deinit(gpa);
@@ -167,6 +168,63 @@ fn scenes(es: bool) !void {
         defer t.deinit();
         t.settle(0.1);
         try compare(&t, .{ .mean = 0.05, .worst = 16, .off_in = 1000 }, es);
+    }
+    {
+        // Textures the app gives: shrunk in a rounded box, with a box after
+        // it; a part of one with padded rows, see-through and turned; mapped;
+        // and one the colour stage converts.
+        const Scene = struct {
+            frame: []const u8,
+            fn view(s: *@This(), c: *ui.Context) void {
+                const large: gpu.Texture = .{ .width = 192, .height = 108, .bgra = s.frame };
+                const padded: gpu.Texture = .{ .width = 40, .height = 30, .stride = 192 * 4, .bgra = s.frame };
+                // Rows of no whole number of pixels, and rows that would be read past their end.
+                const odd: gpu.Texture = .{ .width = 40, .height = 9, .stride = 163, .bgra = s.frame[0 .. 163 * 9] };
+                const short: gpu.Texture = .{ .width = 16, .height = 2, .stride = 4, .bgra = s.frame[0..8] };
+                var linear = large;
+                linear.encoding = .surface_linear;
+                const root = ui.div(c).column().sizeFull().p(10).gap(14);
+                defer root.end();
+                ui.texture(c, .{ .width = .{ .px = 96 }, .height = .{ .px = 54 }, .radius = 8 }, large, .{ 0, 0, 1, 1 }, 1);
+                ui.div(c).size(20, 10).bg(.{ .r = 1, .g = 0, .b = 0 }).end();
+                ui.texture(c, .{ .width = .{ .px = 80 }, .height = .{ .px = 60 }, .rotation = 0.1 }, padded, .{ 0.25, 0.25, 1, 1 }, 0.5);
+                ui.textureAffine(c, .{ .width = .{ .px = 48 }, .height = .{ .px = 27 } }, large, .{ 0, 0, 1, 1 }, 1, .{ -1, 0.2, 0, 1 });
+                ui.texture(c, .{ .width = .{ .px = 48 }, .height = .{ .px = 27 } }, linear, .{ 0, 0, 1, 1 }, 1);
+                ui.texture(c, .{ .width = .{ .px = 40 }, .height = .{ .px = 9 } }, odd, .{ 0, 0, 1, 1 }, 1);
+                ui.texture(c, .{ .width = .{ .px = 16 }, .height = .{ .px = 2 } }, short, .{ 0, 0, 1, 1 }, 1);
+            }
+        };
+        const frame = try gpa.alloc(u8, 192 * 108 * 4);
+        defer gpa.free(frame);
+        for (0..108) |y| for (0..192) |x| {
+            // See-through at the right, premultiplied.
+            const a: u8 = if (x < 150) 255 else 128;
+            for (frame[(y * 192 + x) * 4 ..][0..4], [_]usize{ x, y * 2, 200 - x, 255 }) |*to, v| to.* = @intCast(v * a / 255);
+        };
+        var s: Scene = .{ .frame = frame };
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&s, Scene.view), .{ .width = 160, .height = 340, .scale = 1 });
+        defer t.deinit();
+        t.settle(0.1);
+        try testing.expectEqual(6, t.ctx.textures.items.len);
+        var r = if (es) try Renderer.initEs() else try Renderer.init();
+        defer r.deinit();
+        try compareWith(&r, &t, .{ .mean = 0.1, .worst = 40, .off_in = 200 }, es);
+        // Drawn again without a new frame, when the app has other plans for
+        // the pixels, it shows the same.
+        const before = try r.read(gpa);
+        defer before.deinit(gpa);
+        @memset(frame, 0);
+        r.draw(t.instances.items, t.size, t.scale, t.theme.background, 0, t.ctx.time);
+        const after = try r.read(gpa);
+        defer after.deinit(gpa);
+        try testing.expectEqualSlices(u8, before.bytes, after.bytes);
+        // And a new frame of the same size reuses its place on the GPU.
+        const id = r.slots.items[0].id;
+        r.syncTextures(t.ctx.textures.items);
+        try testing.expectEqual(id, r.slots.items[0].id);
+        r.syncTextures(&.{});
+        try testing.expectEqual(0, r.slots.items.len);
     }
     {
         var s: @import("tests_spin_pulse.zig").SpinPulse = .{};
