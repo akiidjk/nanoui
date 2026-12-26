@@ -109,6 +109,9 @@ pub const Surface = struct {
     beat_at: f64 = 0,
     /// A frame was built and the window has yet to show it (`show`).
     unshown: bool = false,
+    /// Its textures are not on the GPU yet. The last frame can be shown
+    /// again when their pixels are gone.
+    textures_due: bool = false,
     start_time: f64,
     /// The window can be seen; hidden or minimized, nothing draws.
     shown: bool = true,
@@ -320,6 +323,7 @@ pub const Surface = struct {
         }
         self.typed.clearRetainingCapacity();
         self.unshown = true;
+        self.textures_due = true;
         self.in_frame = false;
         self.syncTextInput();
         if (self.options.cursor) self.cursor.sync(ctx);
@@ -401,7 +405,8 @@ pub const Surface = struct {
         const r = &self.renderer.?;
         self.text.images.device_side = opengl.Renderer.maxTextureSide();
         r.sync(self.text.atlas.mask(), self.text.atlas.generation, self.text.images.pictures(), self.text.images.generation);
-        r.textures = self.ctx.textures.items;
+        if (self.textures_due) r.syncTextures(self.ctx.textures.items);
+        self.textures_due = false;
         r.draw(self.instances.items, self.size, self.scale, self.clearColor(), 0, self.ctx.time);
         if (self.options.transparent) self.waker.native.clearOpaque();
         c.api.SDL_GL_SwapWindow(self.window);

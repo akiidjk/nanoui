@@ -183,6 +183,10 @@ pub const Surface = struct {
             self.queueClose();
         }
         if (self.gl) {
+            if (self.renderer) |*gl| if (c.textures.items.len + gl.slots.items.len > 0) {
+                glarea.api.gtk_gl_area_make_current(self.area);
+                gl.syncTextures(c.textures.items);
+            };
             glarea.api.gtk_gl_area_queue_render(self.area);
         } else if (self.pixels.damage(self.shown())) |d| {
             // The points around those pixels.
@@ -336,7 +340,7 @@ pub fn glStart(s: *Surface) void {
     const name = if (s.renderer.?.es) "OpenGL ES" else "OpenGL";
     const changed = !std.mem.eql(u8, s.ctx.renderer, name);
     s.ctx.renderer = name;
-    if (s.instances.items.len == 0 or changed) s.requestFrame() else glarea.api.gtk_gl_area_queue_render(s.area);
+    if (s.instances.items.len == 0 or changed or s.ctx.textures.items.len > 0) s.requestFrame() else glarea.api.gtk_gl_area_queue_render(s.area);
     if (s.window.app.debug) std.debug.print("nanoui: window {x} draws with {s} on {s}\n", .{ @intFromPtr(s.window), s.ctx.renderer, glarea.gpuName() });
 }
 
@@ -362,7 +366,6 @@ pub fn glRender(s: *Surface) bool {
     if (s.renderer) |*r| {
         s.text.images.device_side = opengl.Renderer.maxTextureSide();
         r.sync(s.text.atlas.mask(), s.text.atlas.generation, s.text.images.pictures(), s.text.images.generation);
-        r.textures = s.ctx.textures.items;
         r.draw(s.instances.items, s.size, s.scale, s.clearColor(), glarea.target(), s.ctx.time);
         noteFirstFrame(s);
         return true;
