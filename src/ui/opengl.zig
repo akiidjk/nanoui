@@ -10,6 +10,7 @@ const types = @import("types.zig");
 const gpu = @import("gpu.zig");
 const glass = @import("glass.zig");
 const raster = @import("raster.zig");
+const texture_cpu = @import("texture_cpu.zig");
 const gl = @import("gl.zig");
 
 const source = @embedFile("shader.glsl");
@@ -62,6 +63,11 @@ pub const Renderer = struct {
     images: u32 = 0,
     images_generation: u64 = std.math.maxInt(u64),
     images_size: u32 = 0,
+    /// This frame's `ui.texture`s. Whoever draws sets them before `draw`,
+    /// which reads their pixels.
+    textures: []const gpu.Texture = &.{},
+    /// Their copies on the GPU, 0 for one that cannot be shown.
+    slots: std.ArrayList(u32) = .empty,
     frame: Target = .{},
     groups: std.ArrayList(Target) = .empty,
     group_texture: u32 = 0,
@@ -119,6 +125,8 @@ pub const Renderer = struct {
         if (r.empty_vao != 0) g.glDeleteVertexArrays(1, &r.empty_vao);
         if (r.vbo != 0) g.glDeleteBuffers(1, &r.vbo);
         for ([_]u32{ r.atlas, r.images }) |t| if (t != 0) g.glDeleteTextures(1, &t);
+        for (r.slots.items) |t| if (t != 0) g.glDeleteTextures(1, &t);
+        r.slots.deinit(std.heap.page_allocator);
         r.frame.deinit();
         for (r.groups.items) |*group| group.deinit();
         r.groups.deinit(std.heap.page_allocator);
@@ -158,12 +166,42 @@ pub const Renderer = struct {
         }
     }
 
+    /// Copies the frame's textures to the GPU, and lets go of the last frame's.
+    fn uploadTextures(r: *Renderer) void {
+        const g = &gl.api;
+        for (r.slots.items) |t| if (t != 0) g.glDeleteTextures(1, &t);
+        r.slots.clearRetainingCapacity();
+        if (r.textures.len == 0) return;
+        const gpa = std.heap.page_allocator;
+        r.slots.ensureTotalCapacity(gpa, r.textures.len) catch return;
+        const longest = maxTextureSide();
+        g.glPixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        defer g.glPixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        for (r.textures) |t| {
+            // The colour stage runs on the CPU here, for the few that need it.
+            var held = texture_cpu.resolve(gpa, t) orelse {
+                r.slots.appendAssumeCapacity(0);
+                continue;
+            };
+            defer held.deinit(gpa);
+            const b = held.bgra;
+            // GL counts a row in pixels.
+            if (b.width > longest or b.height > longest or b.stride % 4 != 0) {
+                r.slots.appendAssumeCapacity(0);
+                continue;
+            }
+            g.glPixelStorei(gl.UNPACK_ROW_LENGTH, @intCast(b.stride / 4));
+            r.slots.appendAssumeCapacity(newTexture(gl.RGBA8, @intCast(b.width), @intCast(b.height), r.bgra(), b.pixels.ptr, gl.LINEAR));
+        }
+    }
+
     /// Draws `instances` over `clear`, `size` points at `scale`, into the
     /// renderer's frame, then copies it to framebuffer `target`.
     pub fn draw(r: *Renderer, instances: []const gpu.Instance, size: types.Size, scale: f32, clear: types.Color, target: u32, time: f64) void {
         const g = &gl.api;
         const w: usize = @intFromFloat(@max(1, @round(size.w * scale)));
         const h: usize = @intFromFloat(@max(1, @round(size.h * scale)));
+        r.uploadTextures();
         r.frame.reserve(w, h, true, r.bgra());
         for ([_]u32{ gl.DITHER, gl.SCISSOR_TEST, gl.DEPTH_TEST }) |cap| g.glDisable(cap);
         // OpenGL ES has no switch for it: its framebuffers aren't sRGB.
@@ -190,9 +228,21 @@ pub const Renderer = struct {
         var first = begin;
         while (first < last) {
             var end = first;
-            while (end < last and instances[end].kind != gpu.Kind.glass and instances[end].kind != gpu.Kind.layer_begin) end += 1;
+            while (end < last and instances[end].kind != gpu.Kind.glass and instances[end].kind != gpu.Kind.layer_begin and instances[end].kind != gpu.Kind.texture) end += 1;
             r.drawRange(r.quad, size, scale, first, end - first, time);
             if (end == last) break;
+            if (instances[end].kind == gpu.Kind.texture) {
+                const slot: usize = @intFromFloat(instances[end].border_width);
+                if (slot < r.slots.items.len and r.slots.items[slot] != 0) {
+                    // In place of the atlas, for one draw.
+                    const atlas = r.images;
+                    r.images = r.slots.items[slot];
+                    defer r.images = atlas;
+                    r.drawRange(r.quad, size, scale, end, 1, time);
+                }
+                first = end + 1;
+                continue;
+            }
             if (instances[end].kind == gpu.Kind.glass) {
                 if (!skip_glass) r.drawPane(instances, end, size, scale, time);
                 first = end + 1;

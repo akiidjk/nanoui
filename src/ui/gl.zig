@@ -123,6 +123,7 @@ pub const LINEAR = 0x2601;
 pub const NEAREST = 0x2600;
 pub const CLAMP_TO_EDGE = 0x812F;
 pub const UNPACK_ALIGNMENT = 0x0CF5;
+pub const UNPACK_ROW_LENGTH = 0x0CF2;
 pub const PACK_ALIGNMENT = 0x0D05;
 pub const FRAMEBUFFER = 0x8D40;
 pub const READ_FRAMEBUFFER = 0x8CA8;

@@ -401,6 +401,7 @@ pub const Surface = struct {
         const r = &self.renderer.?;
         self.text.images.device_side = opengl.Renderer.maxTextureSide();
         r.sync(self.text.atlas.mask(), self.text.atlas.generation, self.text.images.pictures(), self.text.images.generation);
+        r.textures = self.ctx.textures.items;
         r.draw(self.instances.items, self.size, self.scale, self.clearColor(), 0, self.ctx.time);
         if (self.options.transparent) self.waker.native.clearOpaque();
         c.api.SDL_GL_SwapWindow(self.window);

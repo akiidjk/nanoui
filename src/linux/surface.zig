@@ -362,6 +362,7 @@ pub fn glRender(s: *Surface) bool {
     if (s.renderer) |*r| {
         s.text.images.device_side = opengl.Renderer.maxTextureSide();
         r.sync(s.text.atlas.mask(), s.text.atlas.generation, s.text.images.pictures(), s.text.images.generation);
+        r.textures = s.ctx.textures.items;
         r.draw(s.instances.items, s.size, s.scale, s.clearColor(), glarea.target(), s.ctx.time);
         noteFirstFrame(s);
         return true;
