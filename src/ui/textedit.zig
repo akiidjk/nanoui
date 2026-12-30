@@ -7,6 +7,7 @@ const Context = ctx_mod.Context;
 const EditState = ctx_mod.EditState;
 const tf = @import("textfield.zig");
 const keymap = @import("keymap.zig");
+const types = @import("types.zig");
 const utf8 = @import("utf8.zig");
 
 pub const Granularity = enum { char, word, line };
@@ -198,6 +199,21 @@ pub fn caretShown(c: *Context, e: *EditState, focused: bool, edited: bool, solid
     const f = e.blink.step(c.time, focused and c.input.window_active and c.window_focused, e.caret != e.anchor, solid or e.marked != null, edited);
     if (f.next) |wait| c.frameIn(wait);
     return f.visible;
+}
+
+/// The caret's color: what the app asks for, else the accent, or the text's
+/// color where the accent would hardly show.
+pub fn caretColor(c: *Context, chosen: ?types.Color) types.Color {
+    const th = c.theme;
+    if (chosen) |color| return color;
+    return if (th.accent.contrast(th.surface) < 3 or th.accent.contrast(th.background) < 3) th.text else th.accent;
+}
+
+/// Where a caret at `x` is drawn in a field `view_w` wide: the spaces that a
+/// line keeps past its edge would take it out of the field.
+pub fn caretLeft(x: f32, width: f32, view_w: f32) f32 {
+    // Half a point more, as painting snaps the bar to whole pixels.
+    return @max(0, @min(x, view_w - width - 0.5));
 }
 
 pub fn caretVisible(c: *Context) bool {

@@ -67,6 +67,20 @@ pub const Color = struct {
         };
     }
 
+    /// The relative luminance of WCAG 2, from 0 to 1.
+    pub fn luminance(c: Color) f32 {
+        var linear: [3]f32 = undefined;
+        for (&linear, [_]f32{ c.r, c.g, c.b }) |*out, v| out.* = if (v <= 0.04045) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    }
+
+    /// The contrast of WCAG 2 between two opaque colors, from 1 to 21.
+    pub fn contrast(a: Color, b: Color) f32 {
+        const x = a.luminance();
+        const y = b.luminance();
+        return (@max(x, y) + 0.05) / (@min(x, y) + 0.05);
+    }
+
     pub const white: Color = .{ .r = 1, .g = 1, .b = 1 };
     pub const black: Color = .{};
     pub const transparent: Color = .{ .a = 0 };

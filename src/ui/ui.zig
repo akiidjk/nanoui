@@ -387,6 +387,7 @@ test {
     _ = @import("pointer_press.zig");
     _ = @import("pen.zig");
     _ = @import("tests_caret_activity.zig");
+    _ = @import("tests_caret_visible.zig");
     _ = @import("tests_motion.zig");
     _ = @import("motion/tests_catalog.zig");
     _ = @import("motion/tests_reduced_motion.zig");

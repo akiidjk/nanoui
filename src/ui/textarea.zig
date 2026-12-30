@@ -203,7 +203,9 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         .direction = .column,
         .width = opts.width,
         .padding = pad,
-        .radius = 8,
+        // As in the text field: a rounded clip without a box would cut the
+        // caret at the start of the first and the last line.
+        .radius = if (opts.bare) 0 else 8,
         .background = if (opts.bare) null else th.surface,
         .border = if (opts.bare) null else th.border,
         .clip = true,
@@ -379,7 +381,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             }
         };
         textedit.commitUndo(c, buffer, e, &result, false, took_undo);
-        textedit.updateCaretBlink(c, was_focused, result.changed, e.caret != prev_caret or e.wrap_end != prev_wrap_end);
+        textedit.updateCaretBlink(c, was_focused, result.changed, e.caret != prev_caret or e.wrap_end != prev_wrap_end or repositioned);
         if (result.changed or result.submitted) c.changed = true;
         if (c.focus != it.id) {
             c.changed = true;
@@ -435,14 +437,14 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     }
     if (focused) if (e.marked) |m| spanRects(c, s, style, lines, m[0], m[1], lh, e.scroll_y, view_h, opts.color orelse th.text, true);
     if (focused and hi == lo and textedit.caretVisible(c))
-        _ = c.leaf(.{ .absolute = true, .width = .{ .px = 1.5 }, .height = .{ .px = lh }, .background = opts.caret_color orelse th.accent, .offset = .{ .x = caret_x, .y = caret_y } }, .none, null);
+        _ = c.leaf(.{ .absolute = true, .width = .{ .px = 1.5 }, .height = .{ .px = lh }, .background = textedit.caretColor(c, opts.caret_color), .offset = .{ .x = textedit.caretLeft(caret_x, 1.5, w), .y = caret_y } }, .none, null);
     if (focused and e.drag_text.dragging) {
         const drop_at = @min(e.drag_text.drop_at, s.len);
         const dl = lineAt(lines, drop_at);
         const dy = @as(f32, @floatFromInt(dl)) * lh;
         if (dy + lh >= e.scroll_y and dy <= e.scroll_y + view_h) {
             const dx = caretX(c, s, style, lines[dl], drop_at);
-            _ = c.leaf(.{ .absolute = true, .width = .{ .px = 1.5 }, .height = .{ .px = lh }, .background = opts.caret_color orelse th.accent, .offset = .{ .x = dx, .y = dy } }, .none, null);
+            _ = c.leaf(.{ .absolute = true, .width = .{ .px = 1.5 }, .height = .{ .px = lh }, .background = textedit.caretColor(c, opts.caret_color), .offset = .{ .x = textedit.caretLeft(dx, 1.5, w), .y = dy } }, .none, null);
         }
     }
     if (focused) {

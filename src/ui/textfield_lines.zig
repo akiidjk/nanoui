@@ -5,6 +5,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const utf8 = @import("utf8.zig");
+const textedit = @import("textedit.zig");
 const Context = @import("context.zig").Context;
 const EditState = @import("context.zig").EditState;
 
@@ -144,7 +145,7 @@ pub fn vertical(c: *Context, s: []const u8, style: types.TextStyle, lines: []con
 pub fn indexAtPoint(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, x: f32, y: f32, lh: f32, word: bool) usize {
     const row: usize = @intFromFloat(@max(0, @min(@as(f32, @floatFromInt(lines.len - 1)), @floor(y / lh))));
     const line = lines[row];
-    return line.start + @import("textedit.zig").pointerIndex(c, s[line.start..line.end], style, x, word);
+    return line.start + textedit.pointerIndex(c, s[line.start..line.end], style, x, word);
 }
 
 /// The selection's ends, for a field whose lines start at (x, y): the text's
@@ -179,7 +180,7 @@ pub const Drawn = struct {
 /// caret. When `follow` (the caret moved, the text changed), scrolled to
 /// keep the caret in view within `view_h`; else where the wheel left it,
 /// or where a reveal request for box `id` asks (`Input.a11y_reveal`).
-pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, misspellings: []const @import("text_services.zig").ByteRange) Drawn {
+pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, view_w: f32, misspellings: []const @import("text_services.zig").ByteRange) Drawn {
     const th = c.theme;
     const lh = c.text.lineHeight(style);
     const k = lineOf(lines, e.caret);
@@ -229,7 +230,7 @@ pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.Tex
         const l = lines[k];
         const w: f32 = if (!block) caret.width else if (e.caret < l.end) @max(4, caretX(c, s, style, l, e.caret + 1) - cx) else c.text.width("m", style);
         const inset: f32 = if (block) 0 else caret.inset;
-        _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else caret.radius, .background = if (block) th.accent.alpha(0.45) else caret_color, .offset = .{ .x = cx, .y = cy + inset } }, .none, null);
+        _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else caret.radius, .background = if (block) th.accent.alpha(0.45) else caret_color, .offset = .{ .x = textedit.caretLeft(cx, w, view_w), .y = cy + inset } }, .none, null);
     }
     return .{ .caret = .{ .x = cx, .y = cy - e.scroll_y }, .line = k, .lines = lines.len };
 }

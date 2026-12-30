@@ -468,7 +468,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         // Past its most lines it scrolls: the wheel's, and a scrollbar.
         c.node(i).style.scroll = lines.len > opts.max_lines;
         const follow = result.changed or e.caret != caret_before[0] or e.anchor != caret_before[1] or s.len != caret_before[2];
-        const d = lines_mod.draw(c, it.id, s, e, style, lines, view_h, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.accent, miss);
+        const d = lines_mod.draw(c, it.id, s, e, style, lines, view_h, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, textedit.caretColor(c, opts.caret_color), wrap_w, miss);
         c.scroll.put(c.gpa, it.id, e.scroll_y) catch {};
         result.line = d.line;
         result.lines = d.lines;
@@ -496,11 +496,12 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     const caret_x = c.text.caretX(shown, style, shownIndex(s, opts.password, e.caret));
     // Keep the caret in view.
     const view_w = if (it.rect) |r| @max(0, r.w - 2 * pad_x) else 0;
+    const room = @max(2, opts.caret.width + 0.5);
     if (focused and view_w > 0) {
-        if (caret_x - e.scroll_x > view_w - 2) e.scroll_x = caret_x - view_w + 2;
+        if (caret_x - e.scroll_x > view_w - room) e.scroll_x = caret_x - view_w + room;
         if (caret_x - e.scroll_x < 0) e.scroll_x = caret_x;
     }
-    e.scroll_x = @max(0, @min(e.scroll_x, @max(0, c.text.width(shown, style) - view_w + 2)));
+    e.scroll_x = @max(0, @min(e.scroll_x, @max(0, c.text.width(shown, style) - view_w + room)));
 
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
@@ -526,7 +527,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         const block = result.vim_normal;
         const w: f32 = if (!block) opts.caret.width else if (e.caret < s.len) @max(4, c.text.caretX(shown, style, shownIndex(s, opts.password, @min(s.len, e.caret + 1))) - caret_x) else c.text.width("m", style);
         const inset: f32 = if (block) 0 else opts.caret.inset;
-        _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else opts.caret.radius, .background = if (block) th.accent.alpha(0.45) else opts.caret_color orelse th.accent, .offset = .{ .x = caret_x - e.scroll_x, .y = inset } }, .none, null);
+        _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else opts.caret.radius, .background = if (block) th.accent.alpha(0.45) else textedit.caretColor(c, opts.caret_color), .offset = .{ .x = if (view_w > 0) textedit.caretLeft(caret_x - e.scroll_x, w, view_w) else caret_x - e.scroll_x, .y = inset } }, .none, null);
     }
     if (focused) {
         c.focused_password = opts.password;
