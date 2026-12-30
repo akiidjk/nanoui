@@ -257,7 +257,7 @@ moved by `ui.motion`:
 - **Navigation:** tabs whose marker slides, breadcrumbs, pagination, and
   accordions that open to their content's height.
 - **Forms:** radio groups, selects you can move through with the arrow keys,
-  number inputs, and labelled fields with hints and errors.
+  number inputs, a color picker, and labelled fields with hints and errors.
 
 ```zig
 const kit = nanoui.kit;

@@ -2,7 +2,8 @@
 //! buttons in its variants and sizes, tags, badges, avatars, alerts,
 //! skeletons, spinners, progress and timeline rows; tooltips, popovers,
 //! menus, dialogs, sheets and toasts drawn on layers over the page; tabs,
-//! accordions, radio groups, selects, number inputs, breadcrumbs and pagination. Each
+//! accordions, radio groups, selects, number inputs, a color picker, breadcrumbs and
+//! pagination. Each
 //! is a call in a frame, as nanoui's widgets are, styled from the theme
 //! and moved with `ui.motion`. Submenus open on hover; `MenuOptions.safe_triangle`
 //! (on by default) holds one open while the pointer aims at it.
@@ -91,6 +92,10 @@ pub const radioGroup = form.radioGroup;
 pub const select = form.select;
 pub const numberInput = form.numberInput;
 pub const field = form.field;
+
+/// The picker is `color_picker.ColorPicker`, its options and texts beside it.
+pub const color_picker = @import("color_picker.zig");
+pub const ColorPicker = color_picker.ColorPicker;
 
 /// Sizes, as GPUI Kit's: extra small to large.
 pub const Size = enum {
@@ -198,6 +203,7 @@ test {
     _ = @import("tests_timeline.zig");
     _ = @import("tests_menu.zig");
     _ = @import("tests_theme.zig");
+    _ = @import("tests_color_picker.zig");
     _ = @import("kbd.zig");
     _ = @import("picker.zig");
     _ = @import("safe_triangle.zig");

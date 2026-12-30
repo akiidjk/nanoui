@@ -171,6 +171,17 @@ pub fn numberInput(s: *State, c: *ui.Context) void {
     }
 }
 
+pub fn colorPicker(s: *State, c: *ui.Context) void {
+    const sec = page.section(c, "With swatches and the last ones chosen");
+    defer sec.end();
+    _ = s.picker.view(c, &s.color, .{ .swatches = &.{
+        .{ .color = 0x2f6fed, .label = "Blue" },
+        .{ .color = 0x2e9e6b, .label = "Green" },
+        .{ .color = 0xd97706, .label = "Amber" },
+        .{ .color = 0xdc2626, .label = "Red" },
+    } });
+}
+
 pub fn menu(s: *State, c: *ui.Context) void {
     const sec = page.section(c, "Plain and glass");
     defer sec.end();

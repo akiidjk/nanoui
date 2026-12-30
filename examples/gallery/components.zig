@@ -33,6 +33,8 @@ pub const State = struct {
     seats: f64 = 3,
     price: f64 = 19.5,
     name: ui.TextBuffer = .{},
+    picker: kit.ColorPicker = .{},
+    color: ui.Color = .hex(0x2f6fed),
     menu: bool = false,
     menu_at: ?ui.Rect = null,
     menu_glass: bool = false,
@@ -47,6 +49,7 @@ pub const State = struct {
 
     pub fn deinit(s: *State) void {
         s.name.deinit();
+        s.picker.deinit();
         s.dialogs.deinit();
         if (s.ready) s.toaster.deinit();
     }
@@ -62,16 +65,16 @@ pub fn view(s: *State, c: *ui.Context, comp: catalog.Component, host_window: any
     ui.key(c, comp.id);
     const id = comp.id;
     inline for (.{
-        .{ "button", button },                 .{ "icon-button", iconButton },      .{ "tag", tag },
-        .{ "badge", badge },                   .{ "avatar", avatar },               .{ "kbd", kbd },
-        .{ "alert", alert },                   .{ "progress", progress },           .{ "ring", ring },
-        .{ "spinner", spinner },               .{ "skeleton", skeleton },           .{ "separator", separator },
-        .{ "empty", empty },                   .{ "timeline", more.timeline },      .{ "tabs", more.tabs },
-        .{ "breadcrumb", more.breadcrumb },    .{ "pagination", more.pagination },  .{ "accordion", more.accordion },
-        .{ "field", more.field },              .{ "radio-group", more.radioGroup }, .{ "select", more.select },
-        .{ "number-input", more.numberInput }, .{ "menu", more.menu },              .{ "popover", more.popover },
-        .{ "tooltip", more.tooltip },          .{ "dialog", dialog_page },          .{ "sheet", more.sheet },
-        .{ "toast", more.toast },
+        .{ "button", button },                 .{ "icon-button", iconButton },        .{ "tag", tag },
+        .{ "badge", badge },                   .{ "avatar", avatar },                 .{ "kbd", kbd },
+        .{ "alert", alert },                   .{ "progress", progress },             .{ "ring", ring },
+        .{ "spinner", spinner },               .{ "skeleton", skeleton },             .{ "separator", separator },
+        .{ "empty", empty },                   .{ "timeline", more.timeline },        .{ "tabs", more.tabs },
+        .{ "breadcrumb", more.breadcrumb },    .{ "pagination", more.pagination },    .{ "accordion", more.accordion },
+        .{ "field", more.field },              .{ "radio-group", more.radioGroup },   .{ "select", more.select },
+        .{ "number-input", more.numberInput }, .{ "menu", more.menu },                .{ "popover", more.popover },
+        .{ "tooltip", more.tooltip },          .{ "dialog", dialog_page },            .{ "sheet", more.sheet },
+        .{ "toast", more.toast },              .{ "color-picker", more.colorPicker },
     }) |e| if (std.mem.eql(u8, id, e[0])) {
         if (comptime std.mem.eql(u8, e[0], "dialog")) more.dialog(s, c, host_window) else e[1](s, c);
     };
