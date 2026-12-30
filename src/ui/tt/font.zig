@@ -5,6 +5,7 @@
 //! library on Linux or Windows.
 const std = @import("std");
 const cff = @import("cff.zig");
+const Cmap = @import("cmap.zig").Cmap;
 
 pub const Error = error{ NotAFont, Unsupported, Truncated };
 
@@ -50,6 +51,7 @@ pub const Tables = struct {
     hmtx: u32 = 0,
     maxp: u32 = 0,
     cmap: u32 = 0,
+    cmap_len: u32 = 0,
     loca: u32 = 0,
     glyf: u32 = 0,
     kern: u32 = 0,
@@ -79,7 +81,10 @@ pub const Tables = struct {
                 tag("hhea") => t.hhea = off,
                 tag("hmtx") => t.hmtx = off,
                 tag("maxp") => t.maxp = off,
-                tag("cmap") => t.cmap = off,
+                tag("cmap") => {
+                    t.cmap = off;
+                    t.cmap_len = be32(data, rec + 12);
+                },
                 tag("loca") => t.loca = off,
                 tag("glyf") => t.glyf = off,
                 tag("kern") => t.kern = off,
@@ -99,6 +104,10 @@ pub const Tables = struct {
         }
         if (t.head == 0 or t.hhea == 0 or t.hmtx == 0 or t.maxp == 0 or t.cmap == 0) return error.NotAFont;
         if ((t.glyf == 0 or t.loca == 0) and t.cff == 0) return error.Unsupported;
+        // Past any file read, and near enough to 2^32 for a sum to overflow.
+        inline for (.{ "head", "hhea", "hmtx", "maxp", "cmap", "loca", "glyf", "kern", "name", "os2" }) |name| {
+            if (@field(t, name) > 1 << 30) return error.Truncated;
+        }
         return t;
     }
 };
@@ -198,9 +207,7 @@ pub const Font = struct {
     num_glyphs: u16,
     num_hmetrics: u16,
     long_loca: bool,
-    /// The character map's subtable chosen, and its format (4 or 12).
-    cmap: u32 = 0,
-    cmap_format: u16 = 0,
+    cmap: Cmap,
     style: Style,
     /// The outlines, when they are CFF's.
     cff: ?cff.Cff = null,
@@ -210,6 +217,7 @@ pub const Font = struct {
         var f: Font = .{
             .data = data,
             .t = t,
+            .cmap = Cmap.pick(data, t.cmap) orelse return error.Unsupported,
             .units_per_em = @floatFromInt(@max(16, be16(data, t.head + 18))),
             .ascent = @floatFromInt(bei16(data, t.hhea + 4)),
             .descent = @floatFromInt(-bei16(data, t.hhea + 6)),
@@ -219,8 +227,6 @@ pub const Font = struct {
             .long_loca = bei16(data, t.head + 50) != 0,
             .style = Style.read(data, t),
         };
-        f.pickCmap();
-        if (f.cmap == 0) return error.Unsupported;
         if (t.glyf == 0) {
             if (t.cff >= data.len or t.cff_len > data.len - t.cff) return error.Truncated;
             f.cff = cff.Cff.init(data[t.cff..][0..t.cff_len]) orelse return error.Unsupported;
@@ -228,68 +234,9 @@ pub const Font = struct {
         return f;
     }
 
-    /// The Unicode subtable, full repertoire (format 12) first.
-    fn pickCmap(f: *Font) void {
-        const d = f.data;
-        const n = be16(d, f.t.cmap + 2);
-        var best: u8 = 0;
-        for (0..n) |i| {
-            const r = f.t.cmap + 4 + 8 * i;
-            const platform = be16(d, r);
-            const encoding = be16(d, r + 2);
-            const off = f.t.cmap + be32(d, r + 4);
-            const format = be16(d, off);
-            const unicode = platform == 0 or (platform == 3 and (encoding == 1 or encoding == 10));
-            if (!unicode or (format != 4 and format != 12)) continue;
-            const rank: u8 = if (format == 12) 2 else 1;
-            if (rank > best) {
-                best = rank;
-                f.cmap = off;
-                f.cmap_format = format;
-            }
-        }
-    }
-
     /// The glyph of a character, 0 (the missing glyph) when it has none.
     pub fn glyphIndex(f: *const Font, cp: u21) u16 {
-        const d = f.data;
-        const at = f.cmap;
-        if (f.cmap_format == 12) {
-            var lo: u32 = 0;
-            var hi: u32 = be32(d, at + 12);
-            while (lo < hi) {
-                const mid = (lo + hi) / 2;
-                const g = at + 16 + 12 * mid;
-                const start = be32(d, g);
-                const end = be32(d, g + 4);
-                if (cp < start) {
-                    hi = mid;
-                } else if (cp > end) {
-                    lo = mid + 1;
-                } else return @truncate(be32(d, g + 8) + (cp - start));
-            }
-            return 0;
-        }
-        if (cp > 0xffff) return 0;
-        const segs = be16(d, at + 6) / 2;
-        const ends = at + 14;
-        const starts = ends + 2 * @as(usize, segs) + 2;
-        const deltas = starts + 2 * @as(usize, segs);
-        const ranges = deltas + 2 * @as(usize, segs);
-        var lo: usize = 0;
-        var hi: usize = segs;
-        while (lo < hi) {
-            const mid = (lo + hi) / 2;
-            if (be16(d, ends + 2 * mid) < cp) lo = mid + 1 else hi = mid;
-        }
-        if (lo >= segs) return 0;
-        const start = be16(d, starts + 2 * lo);
-        if (cp < start) return 0;
-        const delta = be16(d, deltas + 2 * lo);
-        const range = be16(d, ranges + 2 * lo);
-        if (range == 0) return @truncate(@as(u32, cp) +% delta);
-        const g = be16(d, ranges + 2 * lo + range + 2 * (@as(usize, cp) - start));
-        return if (g == 0) 0 else g +% delta;
+        return f.cmap.glyph(cp);
     }
 
     /// The height of lowercase letters, in font units: OS/2's, else `x`'s own.
