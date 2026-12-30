@@ -6,11 +6,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const font = @import("font.zig");
-const emoji = @import("../glyph_fallback.zig").presentsEmoji;
+const cmap = @import("cmap.zig");
 const registry = @import("../font_registry.zig");
 const fontindex = @import("fontindex.zig");
 const fontmap = @import("fontmap.zig");
 const families = @import("font_families.zig");
+const fallbacks = @import("font_fallback.zig");
 
 pub const Face = struct {
     path: []const u8,
@@ -25,8 +26,8 @@ pub const Face = struct {
     private: bool = false,
 
     fn read(f: Face, db: *Db) !fontmap.Bytes {
-        if (f.memory) |m| return .{ .data = try db.gpa.dupe(u8, m) };
-        return fontmap.readFile(db.io, db.gpa, f.path);
+        if (f.memory) |m| return .{ .data = try db.gpa.dupe(u8, m), .index = f.index };
+        return fontmap.readFace(db.io, db.gpa, f.path, f.index);
     }
 };
 
@@ -52,7 +53,12 @@ pub const Db = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     faces: std.ArrayList(Face) = .empty,
-    loaded: std.AutoHashMapUnmanaged(u32, *Loaded) = .empty,
+    /// Fonts in use, and in null the faces a fallback was looked for in by
+    /// name: `font_fallback.find` goes through both in this map's order.
+    loaded: std.AutoHashMapUnmanaged(u32, ?*Loaded) = .empty,
+    /// Where a face may have characters, of those `font_fallback` asked: 2 KB
+    /// each, kept until the app ends, as `found` is.
+    blocks: std.AutoHashMapUnmanaged(u32, cmap.Blocks) = .empty,
     scanned: bool = false,
     /// Characters' fallback faces, found once per weight (null: none has it).
     found: std.AutoHashMapUnmanaged(FallbackKey, ?u32) = .empty,
@@ -98,16 +104,20 @@ pub const Db = struct {
         for (db.faces.items) |f| db.gpa.free(f.path);
         db.faces.deinit(db.gpa);
         var it = db.loaded.valueIterator();
-        while (it.next()) |l| {
-            fontmap.freeBytes(db.io, db.gpa, &l.*.bytes);
-            db.gpa.destroy(l.*);
-        }
+        while (it.next()) |l| db.unload(l.*);
         db.loaded.deinit(db.gpa);
+        db.blocks.deinit(db.gpa);
         db.found.deinit(db.gpa);
         db.brought.deinit(db.gpa);
         for (db.cache_dirs.items) |dir| db.gpa.free(dir.path);
         db.cache_dirs.deinit(db.gpa);
         if (db.owned_cache_path) |path| db.gpa.free(path);
+    }
+
+    fn unload(db: *Db, loaded: ?*Loaded) void {
+        const l = loaded orelse return;
+        fontmap.freeBytes(db.io, db.gpa, &l.bytes);
+        db.gpa.destroy(l);
     }
 
     /// The face of a font the app brought, added the first time.
@@ -132,10 +142,7 @@ pub const Db = struct {
         var it = db.brought.valueIterator();
         while (it.next()) |i| {
             db.faces.items[i.*].memory = "";
-            if (db.loaded.fetchRemove(i.*)) |kv| {
-                fontmap.freeBytes(db.io, db.gpa, &kv.value.bytes);
-                db.gpa.destroy(kv.value);
-            }
+            if (db.loaded.fetchRemove(i.*)) |kv| db.unload(kv.value);
         }
         db.brought.clearRetainingCapacity();
     }
@@ -478,7 +485,7 @@ pub const Db = struct {
     /// Only a changed or missing file invalidates the persistent index. A
     /// stable unsupported face (for example, no usable cmap) stays cached;
     /// otherwise every startup would rescan and rewrite the whole index.
-    fn discardFailedFace(db: *Db, face: u32) void {
+    pub fn discardFailedFace(db: *Db, face: u32) void {
         if (face < db.disk_start or db.faces.items[face].memory != null) return;
         const path = db.cache_path orelse return;
         const f = db.faces.items[face];
@@ -495,13 +502,25 @@ pub const Db = struct {
 
     /// A face's font, loaded on first use (null if it cannot be read).
     pub fn load(db: *Db, face: u32) ?*const font.Font {
-        if (db.loaded.get(face)) |l| return &l.font;
-        const f = db.faces.items[face];
-        var bytes = f.read(db) catch {
+        if (db.loaded.get(face)) |held| if (held) |l| return &l.font;
+        const l = db.read(face) orelse {
+            _ = db.loaded.remove(face);
+            return null;
+        };
+        // In place where there is one: a search may be going through the map.
+        if (db.loaded.getPtr(face)) |held| held.* = l else db.loaded.put(db.gpa, face, l) catch {
+            db.unload(l);
+            return null;
+        };
+        return &l.font;
+    }
+
+    fn read(db: *Db, face: u32) ?*Loaded {
+        var bytes = db.faces.items[face].read(db) catch {
             db.discardFailedFace(face);
             return null;
         };
-        const parsed = font.Font.init(bytes.data, f.index) catch {
+        const parsed = font.Font.init(bytes.data, bytes.index) catch {
             fontmap.freeBytes(db.io, db.gpa, &bytes);
             db.discardFailedFace(face);
             return null;
@@ -511,13 +530,7 @@ pub const Db = struct {
             return null;
         };
         l.* = .{ .bytes = bytes, .font = parsed };
-        l.font.data = l.bytes.data;
-        db.loaded.put(db.gpa, face, l) catch {
-            fontmap.freeBytes(db.io, db.gpa, &l.bytes);
-            db.gpa.destroy(l);
-            return null;
-        };
-        return &l.font;
+        return l;
     }
 
     /// A face that has `cp`, for text its font lacks.
@@ -537,52 +550,10 @@ pub const Db = struct {
         const key = FallbackKey{ .cp = cp, .weight = weight, .host = host };
         if (db.found.get(key)) |f| return f;
         db.passed_by = false;
-        const f = db.findFallback(cp, weight, host);
+        const f = fallbacks.find(db, cp, weight, host);
         db.found.put(db.gpa, key, f) catch {};
         // No face was left to the system: `outline` would find none either.
         if (host and f == null and !db.passed_by) db.found.put(db.gpa, .{ .cp = cp, .weight = weight, .host = false }, null) catch {};
         return f;
-    }
-
-    /// Whether `fallback` may answer with face `i`, read as `f`, for `cp`.
-    /// A color font the app brought is the app's to draw, not the system's.
-    fn draws(db: *Db, i: u32, f: *const font.Font, cp: u21, host: bool) bool {
-        if (f.glyphIndex(cp) == 0) return false;
-        const left = host and (f.t.color or emoji(cp)) and db.faces.items[i].memory == null;
-        db.passed_by = db.passed_by or left;
-        return !left;
-    }
-
-    fn findFallback(db: *Db, cp: u21, weight: u16, host: bool) ?u32 {
-        for (families.fallbacks) |n| if (db.family(n, weight, false)) |face| {
-            if (db.load(face)) |f| if (db.draws(face, f, cp, host)) return face;
-        };
-        // Any face at all: the loaded first, then the rest.
-        var it = db.loaded.iterator();
-        while (it.next()) |e| if (!db.faces.items[e.key_ptr.*].private and db.draws(e.key_ptr.*, &e.value_ptr.*.font, cp, host)) return e.key_ptr.*;
-        // Read, checked and let go unless it has it; a few dozen at most.
-        var tries: usize = 0;
-        for (0..db.faces.items.len) |i| {
-            if (tries >= 48) break;
-            if (db.loaded.contains(@intCast(i)) or db.faces.items[i].private) continue;
-            if (host and emoji(cp) and db.faces.items[i].memory == null) {
-                db.passed_by = true;
-                continue;
-            }
-            if (i > 0 and std.mem.eql(u8, db.faces.items[i - 1].style.name(), db.faces.items[i].style.name())) continue;
-            tries += 1;
-            const face = db.faces.items[i];
-            var bytes = face.read(db) catch {
-                db.discardFailedFace(@intCast(i));
-                continue;
-            };
-            defer fontmap.freeBytes(db.io, db.gpa, &bytes);
-            const f = font.Font.init(bytes.data, face.index) catch {
-                db.discardFailedFace(@intCast(i));
-                continue;
-            };
-            if (db.draws(@intCast(i), &f, cp, host)) return @intCast(i);
-        }
-        return null;
     }
 };

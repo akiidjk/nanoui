@@ -133,6 +133,8 @@ src/ui/tests.zig      widget tests through the Tester
 src/ui/text_tt.zig    text where nanoui shapes it itself (Linux, Windows, Android)
 src/ui/tt/            TrueType: font files, the installed fonts, outlines to coverage;
                       web fonts back to sfnt (`sfnt.zig`, `woff2*.zig`, `brotli*.zig`)
+                      cmap: a font's characters; font_fallback: which font has one others lack,
+                      from character maps alone
 src/ui/font_registry.zig  fonts an app brings, by family, weight, style and range
 src/ui/text_stack_*.zig   a text's fonts when it names families (`TextStyle.family`)
 src/ui/atlas_tt.zig   the glyph atlas in memory; icons.zig: line icons; icon_set.zig: the app's icons
