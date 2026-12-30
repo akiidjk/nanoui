@@ -32,6 +32,7 @@ pub fn makeApp(gpa: std.mem.Allocator) !*App {
 
 test {
     _ = @import("tests_titlebar.zig");
+    _ = @import("tests_secondary.zig");
 }
 
 test "decorations, skip_taskbar and opacity reach the GtkWindow" {

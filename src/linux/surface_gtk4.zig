@@ -28,6 +28,11 @@ pub fn attachArea(s: *Surface) void {
     gtk.connect(click, "pressed", @ptrCast(&onPressed), s);
     gtk.connect(click, "released", @ptrCast(&onReleased), s);
     g4.gtk_widget_add_controller(area, click);
+    // The gesture above takes the first button only.
+    const secondary = g4.gtk_gesture_click_new();
+    g4.gtk_gesture_single_set_button(secondary, 3);
+    gtk.connect(secondary, "pressed", @ptrCast(&onSecondary), s);
+    g4.gtk_widget_add_controller(area, secondary);
     const motion = g4.gtk_event_controller_motion_new();
     gtk.connect(motion, "motion", @ptrCast(&onMotion), s);
     gtk.connect(motion, "leave", @ptrCast(&onLeave), s);
@@ -86,6 +91,13 @@ fn onPressed(gesture: *anyopaque, n_press: c_int, x: f64, y: f64, data: ?*anyopa
     if (titlebar.press(s, n_press > 0 and @mod(n_press, 2) == 0)) return;
     s.ctx.pointerDown();
     s.frame();
+}
+
+fn onSecondary(gesture: *anyopaque, _: c_int, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
+    const s = of(data);
+    gtk.api.gtk_widget_grab_focus(s.area);
+    at(s, gesture, x, y);
+    surface.secondary(s);
 }
 
 fn onReleased(gesture: *anyopaque, _: c_int, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {

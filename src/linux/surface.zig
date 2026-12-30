@@ -429,9 +429,7 @@ fn onPress(w: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int 
     _ = gtk.v3.gdk_event_get_button(e, &button);
     if (button == 3) {
         _ = s.setMouse(e);
-        s.ctx.updateHot();
-        s.ctx.secondaryDown();
-        s.frame();
+        secondary(s);
         return 1;
     }
     if (button != 1) return 0;
@@ -451,6 +449,13 @@ fn onPress(w: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int 
     s.ctx.pointerDown();
     s.frame();
     return 1;
+}
+
+/// The second button went down where the pointer is.
+pub fn secondary(s: *Surface) void {
+    s.ctx.updateHot();
+    s.ctx.secondaryDown();
+    s.frame();
 }
 
 fn onRelease(_: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int {
