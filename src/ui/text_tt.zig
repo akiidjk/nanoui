@@ -509,7 +509,8 @@ pub const TextSystem = struct {
 
     pub fn caretX(self: *TextSystem, s: []const u8, style: types.TextStyle, index: usize) f32 {
         if (s.len == 0 or index == 0) return 0;
-        return xAt(self.layout(s, style), index);
+        var first: usize = 0;
+        return xAt(self.layout(s, style), index, &first);
     }
 
     pub fn indexAt(self: *TextSystem, s: []const u8, style: types.TextStyle, x: f32) usize {
@@ -528,17 +529,28 @@ pub const TextSystem = struct {
     }
 };
 
-/// The pen position at byte `at` of a layout.
-fn xAt(lay: Layout, at: usize) f32 {
-    for (lay.glyphs) |g| if (g.index >= at) return g.x;
+/// Glyphs `xAt` walked past, for the test that guards how wrapping grows.
+pub var glyphs_walked: usize = 0;
+
+/// The pen position at byte `at` of a layout: that of the first glyph at or
+/// after it, looked for from glyph `from` on, which is left there.
+fn xAt(lay: Layout, at: usize, from: *usize) f32 {
+    while (from.* < lay.glyphs.len) : (from.* += 1) {
+        const g = lay.glyphs[from.*];
+        if (g.index >= at) return g.x;
+        if (builtin.is_test) glyphs_walked += 1;
+    }
     return lay.width;
 }
 
 /// Greedy line breaking over a shaped paragraph.
 fn breakLines(gpa: std.mem.Allocator, lines: *std.ArrayList(Line), s: []const u8, lay: Layout, max: f32) !void {
     var start: usize = 0;
+    // The line's first glyph: looking on from it keeps this linear.
+    var first: usize = 0;
     while (start < s.len) {
-        const x0 = xAt(lay, start);
+        const x0 = xAt(lay, start, &first);
+        var g = first;
         var end = start;
         var last_break: ?usize = null;
         var previous: u21 = 0;
@@ -554,7 +566,7 @@ fn breakLines(gpa: std.mem.Allocator, lines: *std.ArrayList(Line), s: []const u8
             if (i > start and cjk_break.between(previous, current)) last_break = i;
             previous = current;
             // A character that ends past the line, unless it is a space.
-            if (s[i] != ' ' and xAt(lay, next) - x0 > max and i > start) {
+            if (s[i] != ' ' and xAt(lay, next, &g) - x0 > max and i > start) {
                 end = last_break orelse i;
                 break;
             }
@@ -563,7 +575,8 @@ fn breakLines(gpa: std.mem.Allocator, lines: *std.ArrayList(Line), s: []const u8
             end = i;
         }
         const trimmed = std.mem.trimEnd(u8, s[start..end], " \t\r");
-        try lines.append(gpa, .{ .start = start, .end = start + trimmed.len, .width = xAt(lay, start + trimmed.len) - x0 });
+        g = first;
+        try lines.append(gpa, .{ .start = start, .end = start + trimmed.len, .width = xAt(lay, start + trimmed.len, &g) - x0 });
         var next_start = end;
         if (next_start < s.len and s[next_start] == '\n') next_start += 1;
         while (next_start < s.len and s[next_start] == ' ') next_start += 1;
