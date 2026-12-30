@@ -424,7 +424,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     if (focused and hi > lo) spanRects(c, s, style, lines, lo, hi, lh, e.scroll_y, view_h, opts.selection_color orelse th.accent.alpha(0.28), false);
     const first = lines_mod.firstVisible(lines.len, lh, e.scroll_y);
     if (s.len == 0) {
-        _ = c.leaf(.{ .absolute = true }, .{ .text = .{ .str = opts.placeholder, .style = style, .color = th.muted } }, null);
+        _ = c.leaf(.{ .absolute = true, .offset = .{ .x = textedit.placeholderLeft(1.5) } }, .{ .text = .{ .str = opts.placeholder, .style = style, .color = th.muted } }, null);
     } else for (lines[first..], first..) |l, n| {
         const y = @as(f32, @floatFromInt(n)) * lh;
         if (y > e.scroll_y + view_h) break;

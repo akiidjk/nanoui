@@ -105,3 +105,18 @@ test "a caret put elsewhere by the app starts a new visible phase" {
     t.frame();
     try testing.expect(try wholeColumns(&t) >= 3);
 }
+
+test "a caret stands before the placeholder, not over its first letter" {
+    for (std.enums.values(Kind)) |kind| for ([_]bool{ true, false }) |bare| {
+        var s: Field = .{ .kind = kind, .bare = bare };
+        defer s.text.deinit();
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, Field.view), .{ .width = 200, .height = 80 });
+        defer t.deinit();
+        s.text.focus();
+        t.frame();
+        t.frame();
+        const caret = t.ctx.focused_text.?.caret_rect;
+        try testing.expect(t.findText("Message").?.x >= caret.x + caret.w + 1);
+    };
+}

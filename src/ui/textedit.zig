@@ -216,6 +216,12 @@ pub fn caretLeft(x: f32, width: f32, view_w: f32) f32 {
     return @max(0, @min(x, view_w - width - 0.5));
 }
 
+/// Where the placeholder starts: behind the caret, which would cover its first
+/// letter. The same without the keyboard, so that it does not move.
+pub fn placeholderLeft(caret_w: f32) f32 {
+    return caret_w + 1.5;
+}
+
 pub fn caretVisible(c: *Context) bool {
     const e = c.edits.getPtr(c.focus) orelse return false;
     return caretShown(c, e, true, c.caret_moved_at == c.time, false);

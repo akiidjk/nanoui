@@ -511,7 +511,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = opts.selection_color orelse th.accent.alpha(0.28), .offset = .{ .x = x0 - e.scroll_x } }, .none, null);
     }
     if (s.len == 0) {
-        _ = c.leaf(.{ .offset = .{ .x = -e.scroll_x } }, .{ .text = .{ .str = opts.placeholder, .style = style, .color = opts.placeholder_color orelse th.muted } }, null);
+        _ = c.leaf(.{ .offset = .{ .x = textedit.placeholderLeft(opts.caret.width) } }, .{ .text = .{ .str = opts.placeholder, .style = style, .color = opts.placeholder_color orelse th.muted } }, null);
     } else {
         _ = c.leaf(.{ .offset = .{ .x = -e.scroll_x } }, .{ .text = .{ .str = shown, .style = style, .color = opts.color orelse th.text } }, null);
         if (opts.suggestion.len > 0 and !opts.password and focused and e.caret == s.len)
